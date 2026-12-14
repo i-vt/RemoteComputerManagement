@@ -1,0 +1,26 @@
+title: RCM Python Bridge Unusual Egress
+id: 994484fd-d5e1-4aa3-93d7-ecc5ef767872
+status: experimental
+description: Detects python.exe making network calls on Kerberos port 88 or SMTP port 25. The RCM Python bridge talks to domain controllers for roasting and to mail servers for phishing lures. Python rarely does either on an end user host.
+references:
+    - https://github.com/i-vt/RemoteComputerManagement
+author: RCM Detection Pack
+logsource:
+    product: windows
+    category: network_connection
+detection:
+    selection:
+        Image|endswith:
+            - '\python.exe'
+            - '\pythonw.exe'
+        DestinationPort:
+            - 25
+            - 88
+    condition: selection
+falsepositives:
+    - Mail tooling and Kerberos auth scripts in Python exist but are rare. Check the parent process and the command line.
+level: medium
+tags:
+    - attack.command_and_control
+    - attack.t1071
+    - attack.exfiltration

@@ -1,0 +1,36 @@
+title: RCM ImpToolkit Calls From ad_bridge Venv
+id: d1afb1bc-44a5-4a1a-9873-64526dba5c48
+status: experimental
+description: Detects impacket secretsdump and GetUserSPNs, and other attack tools, launched from the RCM data\ad_bridge venv through the agent Python bridge. These calls drive DCSync and Kerberoast in the framework.
+references:
+    - https://github.com/i-vt/RemoteComputerManagement
+author: RCM Detection Pack
+logsource:
+    product: windows
+    category: process_creation
+detection:
+    impacket_scripts:
+        CommandLine|contains:
+            - 'secretsdump.py'
+            - 'GetUserSPNs.py'
+    venv_python:
+        Image|endswith:
+            - '\python.exe'
+            - '\pythonw.exe'
+        CommandLine|contains:
+            - 'data\ad_bridge'
+            - 'data/ad_bridge'
+    other_tools:
+        CommandLine|contains:
+            - 'certipy'
+            - 'bloodhound-python'
+            - 'ntlmrelayx.py'
+            - 'responder'
+    condition: 1 of them
+falsepositives:
+    - Red team laptops also run these tools. A hit from a server or workstation that is not an assessment box is high fidelity.
+level: high
+tags:
+    - attack.credential_access
+    - attack.t1003.006
+    - attack.t1558.003

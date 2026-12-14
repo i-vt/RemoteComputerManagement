@@ -1,0 +1,23 @@
+title: RCM Run Key Points At Dropped Binary
+id: 77d621e7-400a-46bd-b0d7-7063be17d962
+status: experimental
+description: Detects a Run key value that points into the RCM stable drop directory, AppData\Roaming\Microsoft, with the default label. Custom labels still match on the path part.
+references:
+    - https://github.com/i-vt/RemoteComputerManagement
+author: RCM Detection Pack
+logsource:
+    product: windows
+    category: registry_event
+detection:
+    selection:
+        TargetObject|contains: '\Software\Microsoft\Windows\CurrentVersion\Run'
+        Details|contains:
+            - '\Microsoft\SystemUpdateHelper'
+            - '\AppData\Roaming\Microsoft\'
+    condition: selection
+falsepositives:
+    - A few apps write into AppData\Roaming\Microsoft. The combination with the Run key and a fresh binary name is the signal.
+level: medium
+tags:
+    - attack.persistence
+    - attack.t1547.001

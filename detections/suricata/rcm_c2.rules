@@ -1,0 +1,37 @@
+# ============================================================================
+# BLUF: Suricata rules for RCM C2 traffic. The TLS issuer rule on RCM-CA is
+# the strongest item here because the framework pins its own CA for mTLS.
+# Load with: suricata -c suricata.yaml -S rcm_c2.rules
+# Syntax targets Suricata 7. On Suricata 6, rename tls.cert_issuer to
+# tls_cert_issuer and tls.cert_subject to tls_cert_subject.
+# SIDs use the private range 427000001 to 427000011. Raise rev when you edit.
+# ============================================================================
+
+# RCM CA issuer on any TLS peer (server cert or mTLS client cert).
+alert tls any any -> any any (msg:"RCM C2 TLS certificate issued by RCM-CA"; flow:established; tls.cert_issuer; content:"RCM-CA"; classtype:trojan-activity; sid:427000001; rev:1;)
+
+# Default server certificate subject.
+alert tls any any -> any any (msg:"RCM C2 TLS server certificate CN=rcm-server"; flow:established; tls.cert_subject; content:"rcm-server"; classtype:trojan-activity; sid:427000002; rev:1;)
+
+# Stager download request, GET /stage/<id> with the HMAC header pair.
+alert http any any -> any any (msg:"RCM stager download request"; flow:established,to_server; http.method; content:"GET"; http.uri; content:"/stage/"; http.header; content:"x-stage-hmac"; classtype:trojan-activity; sid:427000003; rev:1;)
+
+# HTTP transport registration endpoint with the session token header.
+alert http any any -> any any (msg:"RCM HTTP transport register"; flow:established,to_server; http.method; content:"POST"; http.uri; content:"/register"; endswith; http.header; content:"X-Session-Token"; nocase; classtype:trojan-activity; sid:427000004; rev:1;)
+
+# Heartbeat frame on raw transports. Content is the hex of {"rcm_hb":1}.
+alert tcp any any -> any any (msg:"RCM heartbeat frame"; flow:established; content:"|7b 22 72 63 6d 5f 68 62 22 3a 31 7d|"; classtype:trojan-activity; sid:427000005; rev:1;)
+
+# Static placeholders from the shipped malleable profiles. These fire on
+# default builds only. An operator who edits profiles defeats them.
+alert http any any -> any any (msg:"RCM profile artifact Kindle device id"; flow:established,to_server; content:"KINDLE_DX_001"; classtype:trojan-activity; sid:427000006; rev:1;)
+alert http any any -> any any (msg:"RCM profile artifact Slack placeholder token"; flow:established,to_server; content:"xoxp-1234567890-1234567890-1234567890-ab123cd456"; classtype:trojan-activity; sid:427000007; rev:1;)
+alert http any any -> any any (msg:"RCM profile artifact Google API token prefix"; flow:established,to_server; content:"ya29.a0AfH6SM"; classtype:trojan-activity; sid:427000008; rev:1;)
+alert http any any -> any any (msg:"RCM profile artifact jquery beacon variable"; flow:established,to_server; content:"var _0x5a1b"; classtype:trojan-activity; sid:427000009; rev:1;)
+
+# DoH content type from the cloudflare_doh profile. Review hits, real DoH
+# clients also use this content type.
+alert http any any -> any any (msg:"RCM profile artifact DoH content type"; flow:established,to_server; content:"application/dns-message"; classtype:policy-violation; sid:427000010; rev:1;)
+
+# Decoy host that ships in the fallback templates. Not a Microsoft domain.
+alert dns any any -> any any (msg:"RCM fallback template decoy domain"; dns.query; content:"updates.microsoft-services.com"; classtype:trojan-activity; sid:427000011; rev:1;)

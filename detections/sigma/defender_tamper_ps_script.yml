@@ -1,0 +1,26 @@
+title: RCM Evasive Persistence Defender Tamper Block
+id: a91300b7-6341-4ed5-8733-96cb0757035b
+status: experimental
+description: Detects the RCM persistence_windows_evasive Defender neuter block in a PowerShell script. The block disables realtime, behavior, and script scanning, sets MAPS to disabled, and adds an exclusion path.
+references:
+    - https://github.com/i-vt/RemoteComputerManagement
+author: RCM Detection Pack
+logsource:
+    product: windows
+    category: ps_script
+detection:
+    selection:
+        ScriptBlockText|contains:
+            - 'Set-MpPreference -DisableRealtimeMonitoring $true'
+            - 'Set-MpPreference -DisableBehaviorMonitoring $true'
+            - 'Set-MpPreference -DisableScriptScanning $true'
+            - 'Set-MpPreference -MAPSReporting Disabled'
+            - 'Add-MpPreference -ExclusionPath'
+            - 'DisableAntiSpyware'
+    condition: selection
+falsepositives:
+    - Admin hardening scripts. A hit that carries the full set of disables plus an exclusion path is RCM-shaped.
+level: high
+tags:
+    - attack.defense_evasion
+    - attack.t1562.001

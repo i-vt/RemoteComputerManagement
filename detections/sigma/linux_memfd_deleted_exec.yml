@@ -1,0 +1,23 @@
+title: RCM Memfd Deleted Executable Linux
+id: 9d45bf2c-ae9c-41ca-824a-7961ccef3538
+status: experimental
+description: Detects Linux execve calls where the executable path contains memfd or ends in a deleted marker. The RCM mem_exec extension stages payloads under /dev/shm, executes from a memfd, and burns the staging file, which leaves this shape in auditd logs.
+references:
+    - https://github.com/i-vt/RemoteComputerManagement
+author: RCM Detection Pack
+logsource:
+    product: linux
+    service: auditd
+detection:
+    selection:
+        type: SYSCALL
+        exe|contains:
+            - 'memfd'
+            - '(deleted)'
+    condition: selection
+falsepositives:
+    - Some self-updating tools exec deleted binaries. Confirm with the parent process and the network behavior.
+level: medium
+tags:
+    - attack.defense_evasion
+    - attack.t1620

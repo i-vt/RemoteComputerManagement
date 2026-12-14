@@ -1,0 +1,26 @@
+title: RCM Persistence Scheduled Task Default Label
+id: 79ff80aa-9346-4203-ac2b-d8bca528071d
+status: experimental
+description: Detects scheduled task creation that uses the RCM default label SystemUpdateHelper. The label is an operator argument, so treat a hit on the default as a strong lead and a custom label as covered by the drop path rule.
+references:
+    - https://github.com/i-vt/RemoteComputerManagement
+author: RCM Detection Pack
+logsource:
+    product: windows
+    category: process_creation
+detection:
+    schtasks:
+        Image|endswith: '\schtasks.exe'
+        CommandLine|contains: 'SystemUpdateHelper'
+    ps_task:
+        Image|endswith: '\powershell.exe'
+        CommandLine|contains|all:
+            - 'Register-ScheduledTask'
+            - 'SystemUpdateHelper'
+    condition: 1 of them
+falsepositives:
+    - The name SystemUpdateHelper is not used by Windows or common software. A hit needs review, not dismissal.
+level: high
+tags:
+    - attack.persistence
+    - attack.t1053.005

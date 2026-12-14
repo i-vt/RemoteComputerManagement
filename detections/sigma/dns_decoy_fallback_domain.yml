@@ -1,0 +1,20 @@
+title: RCM Fallback Template Decoy Domain Lookup
+id: 4e2659b9-07b3-4da0-b197-f8d9c1a9f150
+status: experimental
+description: Detects DNS lookups for updates.microsoft-services.com. This decoy host ships in the RCM fallback templates and is not a Microsoft domain. Any lookup for it needs review.
+references:
+    - https://github.com/i-vt/RemoteComputerManagement
+author: RCM Detection Pack
+logsource:
+    product: windows
+    category: dns_query
+detection:
+    selection:
+        QueryName: 'updates.microsoft-services.com'
+    condition: selection
+falsepositives:
+    - None expected. The domain is not registered for any legitimate service.
+level: high
+tags:
+    - attack.command_and_control
+    - attack.t1071.004

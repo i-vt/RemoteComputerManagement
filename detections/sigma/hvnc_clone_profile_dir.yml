@@ -1,0 +1,26 @@
+title: RCM HVNC Browser Clone Profile Directory
+id: 6678d868-c352-4592-88fb-a3ac3372410a
+status: experimental
+description: Detects creation of browser profile directories that end in HvncData. The RCM HVNC module clones browser profiles into these directories so a hidden desktop can run its own browser session.
+references:
+    - https://github.com/i-vt/RemoteComputerManagement
+author: RCM Detection Pack
+logsource:
+    product: windows
+    category: file_event
+detection:
+    selection:
+        TargetFilename|contains:
+            - 'ChromeHvncData'
+            - 'EdgeHvncData'
+            - 'BraveHvncData'
+            - 'OperaHvncData'
+            - 'VivaldiHvncData'
+            - 'FirefoxHvncData'
+    condition: selection
+falsepositives:
+    - None known. No legitimate software creates profile directories with these names.
+level: critical
+tags:
+    - attack.collection
+    - attack.t1185
