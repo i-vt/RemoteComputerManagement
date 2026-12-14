@@ -5,10 +5,10 @@
 // CRT's DllMainCRTStartup (which forwards here) and the export table
 // carries the DllMain name. Both load paths therefore work:
 //
-//   - rundll32.exe agent.dll,DllMain   (calls the DllMain export by name)
-//   - sRDI / donut / LoadLibrary       (call the PE entry point, which
-//                                       reaches DllMain with
-//                                       DLL_PROCESS_ATTACH)
+// - rundll32.exe agent.dll,DllMain (calls the DllMain export by name)
+// - sRDI / donut / LoadLibrary (call the PE entry point, which
+// reaches DllMain with
+// DLL_PROCESS_ATTACH)
 //
 // DllMain spawns the agent on a new thread and returns TRUE immediately,
 // so the host's loader lock is never held while the agent runs.
@@ -31,6 +31,12 @@ pub unsafe extern "system" fn DllMain(
                 Err(_) => return,
             };
             rt.block_on(async {
+                // --debug DLL builds: the host process console (if any) is
+                // not ours, so the debug trail lives at
+                // <data_dir>/logs/agent-debug.log (see client.rs).
+                if rcm::agent::config::try_load().map(|c| c.debug).unwrap_or(false) {
+                    rcm::agent::init_debug_logging();
+                }
                 let _ = rcm::agent::run().await;
             });
         });

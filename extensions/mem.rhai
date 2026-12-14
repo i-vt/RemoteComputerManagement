@@ -1,10 +1,10 @@
 // mem.rhai - process memory read/write/search helper.
 //
 // Usage:
-//   mem read    <pid> <addr_hex> <size>     -> hex bytes (Windows + Linux)
-//   mem write   <pid> <addr_hex> <data_hex> -> byte count (Windows only)
-//   mem regions <pid>                       -> JSON region list (Windows + Linux)
-//   mem scan    <pid> <pattern_hex>         -> hit addresses (Linux only)
+// mem read <pid> <addr_hex> <size> -> hex bytes (Windows + Linux)
+// mem write <pid> <addr_hex> <data_hex> -> byte count (Windows only)
+// mem regions <pid> -> JSON region list (Windows + Linux)
+// mem scan <pid> <pattern_hex> -> hit addresses (Linux only)
 //
 // Platform limits come from the API itself; unsupported calls return their
 // own "Error: ... not supported" text, which this script passes through.

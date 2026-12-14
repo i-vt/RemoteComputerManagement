@@ -1,13 +1,13 @@
 // tests/test_response_pipeline.rs - process_response pipeline integration
 // tests for the marker-handling
-//   * ordinary output merely CONTAINING a dump marker must pass through
-//     untouched (no hijack, no artifact minting);
-//   * an empty KEYLOG_DUMP must COMPLETE the request (results-map entry +
-//     DB row) instead of being swallowed;
-//   * a real dump persists the ORIGINAL raw output to the DB while the
-//     operator-facing results map gets the extraction status message.
+// * ordinary output merely CONTAINING a dump marker must pass through
+// untouched (no hijack, no artifact minting);
+// * an empty KEYLOG_DUMP must COMPLETE the request (results-map entry +
+// DB row) instead of being swallowed;
+// * a real dump persists the ORIGINAL raw output to the DB while the
+// operator-facing results map gets the extraction status message.
 
-use rcm::common::CommandResponse;
+use rcm::common::{CommandResponse, SharedSessions};
 use rcm::database::DbPool;
 use rcm::api::SharedResults;
 use rcm::server::session::process_response;
@@ -62,6 +62,11 @@ fn resp(request_id: u64, output: &str) -> CommandResponse {
     }
 }
 
+/// No live session needed for these pipeline tests: an empty shared map.
+fn no_sessions() -> SharedSessions {
+    Arc::new(dashmap::DashMap::new())
+}
+
 /// The DB write is spawned (not awaited) by process_response; poll briefly.
 fn wait_db_output(pool: &DbPool, sess_id: u32, req_id: u64) -> Option<String> {
     for _ in 0..50 {
@@ -84,7 +89,7 @@ async fn substring_marker_mention_is_not_hijacked() {
     let pool = temp_db();
     let results = results();
     let original = "user typed: echo KEYLOG_DUMP: is not a dump";
-    process_response(42, resp(7, original), &results, &pool).await;
+    process_response(42, resp(7, original), &results, &pool, &no_sessions()).await;
 
     let stored = results.lock().unwrap().get(&(42, 7)).cloned()
         .expect("results entry must exist");
@@ -99,7 +104,7 @@ async fn job_final_without_marker_is_not_hijacked() {
     let pool = temp_db();
     let results = results();
     // JOB_FINAL wrapper whose payload merely MENTIONS the marker.
-    process_response(42, resp(8, "JOB_FINAL:3|see KEYLOG_DUMP: docs"), &results, &pool).await;
+    process_response(42, resp(8, "JOB_FINAL:3|see KEYLOG_DUMP: docs"), &results, &pool, &no_sessions()).await;
 
     let stored = results.lock().unwrap().get(&(42, 8)).cloned()
         .expect("results entry must exist");
@@ -111,7 +116,7 @@ async fn job_final_without_marker_is_not_hijacked() {
 async fn empty_keylog_dump_completes_instead_of_hanging() {
     let pool = temp_db();
     let results = results();
-    process_response(42, resp(9, "KEYLOG_DUMP:"), &results, &pool).await;
+    process_response(42, resp(9, "KEYLOG_DUMP:"), &results, &pool, &no_sessions()).await;
 
     let stored = results.lock().unwrap().get(&(42, 9)).cloned()
         .expect("empty dump must still complete the request");
@@ -126,7 +131,7 @@ async fn empty_keylog_dump_completes_instead_of_hanging() {
 async fn empty_keylog_dump_inside_job_final_completes() {
     let pool = temp_db();
     let results = results();
-    process_response(42, resp(10, "JOB_FINAL:5|KEYLOG_DUMP:  "), &results, &pool).await;
+    process_response(42, resp(10, "JOB_FINAL:5|KEYLOG_DUMP:  "), &results, &pool, &no_sessions()).await;
 
     let stored = results.lock().unwrap().get(&(42, 10)).cloned()
         .expect("empty wrapped dump must still complete the request");
@@ -142,7 +147,7 @@ async fn real_dump_keeps_raw_output_in_db_status_in_results() {
     // (no RCM package), but the raw payload must STILL land in the DB and
     // the results map must carry the status message, not the payload.
     let raw = "KEYLOG_DUMP:{\"type\":\"keystroke\",\"timestamp\":1,\"data\":{\"key\":\"a\"}}";
-    process_response(42, resp(11, raw), &results, &pool).await;
+    process_response(42, resp(11, raw), &results, &pool, &no_sessions()).await;
 
     let stored = results.lock().unwrap().get(&(42, 11)).cloned()
         .expect("results entry must exist");
@@ -157,7 +162,7 @@ async fn screenshot_substring_mention_is_not_hijacked() {
     let pool = temp_db();
     let results = results();
     let original = "run SCREENSHOT_DUMP: to capture";
-    process_response(42, resp(12, original), &results, &pool).await;
+    process_response(42, resp(12, original), &results, &pool, &no_sessions()).await;
 
     let stored = results.lock().unwrap().get(&(42, 12)).cloned()
         .expect("results entry must exist");

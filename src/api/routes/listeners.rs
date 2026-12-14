@@ -263,6 +263,13 @@ pub async fn start(
     match lc {
         Some(l) => {
             let result = state.listener_mgr.lock().await.start_listener(&l).await;
+            // Audit the start attempt (stop/create/delete already are).
+            if let Ok(conn) = state.db.get() {
+                let detail = format!("listener id={} port={} transport={:?} ok={}",
+                    id, l.port, l.transport, result.is_ok());
+                database::audit_log(&conn, operator.id, &operator.username, "listener_start",
+                    None, Some(&detail));
+            }
             match result {
                 Ok(msg) => (StatusCode::OK, Json(serde_json::json!({"status": msg}))).into_response(),
                 Err(e) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),

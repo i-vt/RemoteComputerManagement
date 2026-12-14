@@ -15,12 +15,15 @@ use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeClient};
 
 use crate::common::{C2Config, TransportProtocol};
 use crate::pki;
+use crate::wsstream::{self, WsByteStream};
 
 pub enum C2Stream {
     Tcp(TcpStream),
     TlsServer(ServerTls<TcpStream>),
     TlsClient(ClientTls<TcpStream>),
     Virtual(DuplexStream),
+    /// WebSocket-over-TLS stream (both directions; see src/wsstream.rs).
+    Wss(WsByteStream),
     #[cfg(target_os = "windows")]
     NamedPipe(NamedPipeClient), // [NEW] Wrapper for Windows Pipes
 }
@@ -33,6 +36,7 @@ impl AsyncRead for C2Stream {
             C2Stream::TlsServer(s) => Pin::new(s).poll_read(cx, buf),
             C2Stream::TlsClient(s) => Pin::new(s).poll_read(cx, buf),
             C2Stream::Virtual(s) => Pin::new(s).poll_read(cx, buf),
+            C2Stream::Wss(s) => Pin::new(s).poll_read(cx, buf),
             #[cfg(target_os = "windows")]
             C2Stream::NamedPipe(s) => Pin::new(s).poll_read(cx, buf),
         }
@@ -47,6 +51,7 @@ impl AsyncWrite for C2Stream {
             C2Stream::TlsServer(s) => Pin::new(s).poll_write(cx, buf),
             C2Stream::TlsClient(s) => Pin::new(s).poll_write(cx, buf),
             C2Stream::Virtual(s) => Pin::new(s).poll_write(cx, buf),
+            C2Stream::Wss(s) => Pin::new(s).poll_write(cx, buf),
             #[cfg(target_os = "windows")]
             C2Stream::NamedPipe(s) => Pin::new(s).poll_write(cx, buf),
         }
@@ -58,6 +63,7 @@ impl AsyncWrite for C2Stream {
             C2Stream::TlsServer(s) => Pin::new(s).poll_flush(cx),
             C2Stream::TlsClient(s) => Pin::new(s).poll_flush(cx),
             C2Stream::Virtual(s) => Pin::new(s).poll_flush(cx),
+            C2Stream::Wss(s) => Pin::new(s).poll_flush(cx),
             #[cfg(target_os = "windows")]
             C2Stream::NamedPipe(s) => Pin::new(s).poll_flush(cx),
         }
@@ -69,6 +75,7 @@ impl AsyncWrite for C2Stream {
             C2Stream::TlsServer(s) => Pin::new(s).poll_shutdown(cx),
             C2Stream::TlsClient(s) => Pin::new(s).poll_shutdown(cx),
             C2Stream::Virtual(s) => Pin::new(s).poll_shutdown(cx),
+            C2Stream::Wss(s) => Pin::new(s).poll_shutdown(cx),
             #[cfg(target_os = "windows")]
             C2Stream::NamedPipe(s) => Pin::new(s).poll_shutdown(cx),
         }
@@ -79,6 +86,26 @@ pub type BoxedStream = C2Stream;
 
 // --- SERVER SIDE ---
 
+
+/// Enable TCP keepalive on a connected C2 socket.
+///
+/// Detects silently-dead links: when the server restarts behind a cloud
+/// NAT / load balancer that swallows the FIN/RST, the peer can sit in
+/// ESTABLISHED forever. Without keepalive the agent's reader task blocks
+/// indefinitely on a connection the server no longer has and the session
+/// never comes back; with it the read errors out after ~2 minutes and the
+/// normal reconnect/backoff loop resumes.
+fn set_keepalive(stream: &TcpStream) {
+    use std::time::Duration;
+    let sock = socket2::SockRef::from(stream);
+    let ka = socket2::TcpKeepalive::new()
+        .with_time(Duration::from_secs(60))
+        .with_interval(Duration::from_secs(15))
+        .with_retries(4);
+    let _ = sock.set_keepalive(true);
+    let _ = sock.set_tcp_keepalive(&ka);
+}
+
 pub struct ServerTransport {
     protocol: TransportProtocol,
     listener: TcpListener,
@@ -87,11 +114,16 @@ pub struct ServerTransport {
 
 impl ServerTransport {
     pub async fn bind(config: &C2Config, cert: &[u8], key: &[u8], ca: &[u8]) -> io::Result<Self> {
-        let addr = format!("0.0.0.0:{}", config.tunnel_port); 
+        let addr = format!("0.0.0.0:{}", config.tunnel_port);
         let listener = TcpListener::bind(&addr).await?;
-        
-        let tls_acceptor = if config.transport == TransportProtocol::Tls {
-            let tls_config = pki::create_server_config(cert, key, ca)
+
+        let tls_acceptor = if matches!(config.transport, TransportProtocol::Tls | TransportProtocol::Wss) {
+            // Client-certificate policy comes from the typed server config:
+            // tls_client_auth = "require" (default, historic behavior) asks for
+            // and verifies a client cert against the pinned CA; "none" runs
+            // server-auth only. Unknown values fail safe toward "require".
+            let require_client = crate::config::config().server.tls_client_auth != "none";
+            let tls_config = pki::create_server_config_with_auth(cert, key, ca, require_client)
                 .map_err(|e| io::Error::new(io::ErrorKind::Other, e.to_string()))?;
             Some(TlsAcceptor::from(Arc::new(tls_config)))
         } else {
@@ -107,6 +139,7 @@ impl ServerTransport {
 
     pub async fn accept(&self) -> io::Result<(C2Stream, SocketAddr)> {
         let (stream, peer_addr) = self.listener.accept().await?;
+        set_keepalive(&stream);
 
         match self.protocol {
             TransportProtocol::Tls => {
@@ -116,6 +149,19 @@ impl ServerTransport {
                 } else {
                     Err(io::Error::new(io::ErrorKind::Other, aes_str!("TLS Config Missing")))
                 }
+            },
+            TransportProtocol::Wss => {
+                // TLS first (client certs verified here when mTLS is on,
+                // before any HTTP/WebSocket byte), then the WebSocket
+                // upgrade, then the server-speaks-first opening frame.
+                let acceptor = match &self.tls_acceptor {
+                    Some(a) => a,
+                    None => return Err(io::Error::new(io::ErrorKind::Other, aes_str!("TLS Config Missing"))),
+                };
+                let tls_stream = acceptor.accept(stream).await?;
+                let mut ws = wsstream::accept(tls_stream).await?;
+                wsstream::send_opening(&mut ws).await?;
+                Ok((C2Stream::Wss(ws), peer_addr))
             },
             TransportProtocol::TcpPlain => {
                 Ok((C2Stream::Tcp(stream), peer_addr))
@@ -147,7 +193,7 @@ impl ClientTransport {
             .unwrap_or(&config.c2_host)
             .to_string();
 
-        let tls_connector = if config.transport == TransportProtocol::Tls {
+        let tls_connector = if matches!(config.transport, TransportProtocol::Tls | TransportProtocol::Wss) {
             let ca = include_bytes!("../certs/ca.crt");
             let client_cert = include_bytes!("../certs/client.crt");
             let client_key = include_bytes!("../certs/client.key.der");
@@ -189,14 +235,17 @@ impl ClientTransport {
         match self.protocol {
             TransportProtocol::Tls => {
                 let stream = TcpStream::connect(&self.target_addr).await?;
+                set_keepalive(&stream);
                 if let Some(connector) = &self.tls_connector {
                     // Build ServerName: try DNS name, then IP address.
                     // Reject invalid hostnames instead of silently falling back to
                     // "localhost" - a quiet fallback masks configuration errors and
                     // can connect to an unintended endpoint.
                     let domain = if let Ok(ip) = self.tls_sni.parse::<std::net::IpAddr>() {
-                        tokio_rustls::rustls::ServerName::IpAddress(ip)
-                    } else if let Ok(name) = tokio_rustls::rustls::ServerName::try_from(self.tls_sni.as_str()) {
+                        tokio_rustls::rustls::pki_types::ServerName::IpAddress(ip.into())
+                    } else if let Ok(name) = tokio_rustls::rustls::pki_types::ServerName::try_from(self.tls_sni.as_str())
+                        .map(|n| n.to_owned())   // ServerName<'static> for the connector
+                    {
                         name
                     } else {
                         return Err(io::Error::new(
@@ -213,7 +262,37 @@ impl ClientTransport {
             },
             TransportProtocol::TcpPlain => {
                 let stream = TcpStream::connect(&self.target_addr).await?;
+                set_keepalive(&stream);
                 Ok(C2Stream::Tcp(stream))
+            },
+            TransportProtocol::Wss => {
+                // TCP -> TLS (pinned CA) -> WebSocket upgrade -> wait for the
+                // server-speaks-first opening frame. The agent sends nothing
+                // before the opening arrives (see src/wsstream.rs).
+                let stream = TcpStream::connect(&self.target_addr).await?;
+                set_keepalive(&stream);
+                let connector = match &self.tls_connector {
+                    Some(c) => c,
+                    None => return Err(io::Error::new(io::ErrorKind::Other, aes_str!("TLS Init Failed"))),
+                };
+                let domain = if let Ok(ip) = self.tls_sni.parse::<std::net::IpAddr>() {
+                    tokio_rustls::rustls::pki_types::ServerName::IpAddress(ip.into())
+                } else if let Ok(name) = tokio_rustls::rustls::pki_types::ServerName::try_from(self.tls_sni.as_str())
+                    .map(|n| n.to_owned())
+                {
+                    name
+                } else {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        format!("{} '{}'", aes_str!("Invalid TLS SNI hostname:"), self.tls_sni),
+                    ));
+                };
+                let tls_stream = connector.connect(domain, stream).await?;
+                let mut ws = wsstream::connect(tls_stream, &self.tls_sni).await
+                    .map_err(|e| io::Error::new(io::ErrorKind::Other, format!("WSS upgrade: {}", e)))?;
+                wsstream::await_opening(&mut ws).await
+                    .map_err(|e| io::Error::new(io::ErrorKind::Other, format!("WSS opening: {}", e)))?;
+                Ok(C2Stream::Wss(ws))
             },
             TransportProtocol::NamedPipe => {
                 #[cfg(target_os = "windows")]
@@ -292,6 +371,13 @@ mod tests {
             guard_hour_end: 0,
             guard_no_system: false,
             auto_pivot_port: None,
+            country: String::new(),
+            enroll_mode: String::new(),
+            dead_drop: None,
+            update_health_timeout_secs: 60,
+            // Server-built configs never carry a builder-baked decoy override.
+            sandbox_policy: None,
+            decoy_message: None,
         }
     }
 

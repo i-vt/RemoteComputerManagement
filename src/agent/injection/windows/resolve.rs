@@ -21,6 +21,39 @@ pub const fn fnv1a_32(bytes: &[u8]) -> u32 {
     h
 }
 
+/// Parse the module half of an export forwarder string ("KERNELBASE.Func",
+/// "NTDLL.RtlXxx", "kernelbase.dll.Func") into a lowercase, ".dll"-suffixed,
+/// NUL-terminated module name suitable for the PEB walk / LoadLibrary.
+///
+/// Returns `(buffer, len_without_nul)`; the function half starts right after
+/// the '.' in the original string and is handled by the caller. Pure and
+/// cross-platform so the parsing rules are unit-testable off Windows.
+///
+/// This matters because several of the APIs we resolve (e.g.
+/// FindFirstStreamW / FindNextStreamW / SetFileTime on Windows 10+ and
+/// Server 2016+) are forwarded from kernel32 to kernelbase; treating a
+/// forwarder RVA as "unresolvable" (returning 0) used to make the caller
+/// transmute and CALL address 0, killing the agent process instantly.
+pub fn parse_forwarder_module(s: &[u8]) -> Option<([u8; 80], usize)> {
+    let dot = s.iter().position(|&c| c == b'.' || c == 0)?;
+    if s[dot] != b'.' || dot == 0 || dot > 64 {
+        return None;
+    }
+    let mut buf = [0u8; 80];
+    for i in 0..dot {
+        let c = s[i];
+        // Module names are ASCII; lowercase for the peb_find hash compare.
+        buf[i] = if c.is_ascii_uppercase() { c + 32 } else { c };
+    }
+    let mut end = dot;
+    if !(end >= 4 && &buf[end - 4..end] == b".dll") {
+        buf[end..end + 4].copy_from_slice(b".dll");
+        end += 4;
+    }
+    // buf[end] is already 0 (NUL terminator for LoadLibrary).
+    Some((buf, end))
+}
+
 #[cfg(target_os = "windows")]
 mod imp {
     use super::fnv1a_32;
@@ -128,9 +161,15 @@ mod imp {
     }
 
     /// Resolve an export by name hash from a loaded module base. Returns 0
-    /// on any parse failure or a forwarded export (none of the APIs we
-    /// resolve are forwarders on supported Windows).
+    /// on any parse failure. Forwarded exports (e.g. kernel32 ->
+    /// KERNELBASE.FindFirstStreamW on Windows 10+/Server 2016+) are
+    /// followed to the real implementation; returning 0 for them is what
+    /// made `ads:list` jump to address 0 and kill the agent.
     unsafe fn eat_lookup(base: usize, name_hash: u32) -> usize {
+        eat_lookup_depth(base, name_hash, 0)
+    }
+
+    unsafe fn eat_lookup_depth(base: usize, name_hash: u32, depth: u32) -> usize {
         if base == 0 {
             return 0;
         }
@@ -168,12 +207,50 @@ mod imp {
                 let ord = *ords.add(i) as usize;
                 let fn_rva = *funcs.add(ord) as usize;
                 if fn_rva >= export_rva && fn_rva < export_rva + export_size {
-                    return 0; // forwarder string, not a code pointer
+                    // RVA points INTO the export directory: this is a
+                    // forwarder string ("MODULE.Function"), not code.
+                    return follow_forwarder(b.add(fn_rva), depth);
                 }
                 return base + fn_rva;
             }
         }
         0
+    }
+
+    /// Follow a forwarder string ("MODULE.Function") to the real export.
+    /// `depth` bounds reverse-forwarding cycles (misdirected api-set
+    /// chains exist in the wild). Returns 0 when the chain cannot be
+    /// resolved; the caller MUST treat 0 as "unavailable" and never call it.
+    unsafe fn follow_forwarder(fwd: *const u8, depth: u32) -> usize {
+        if depth >= 4 {
+            return 0;
+        }
+        // Bound the scan: a forwarder string is short; never read past 160
+        // bytes so a malformed table cannot drag us across a page guard.
+        let s = std::slice::from_raw_parts(fwd, 160);
+        let (buf, len) = match super::parse_forwarder_module(s) {
+            Some(v) => v,
+            None => return 0,
+        };
+        // The function half starts right after the '.' in the original
+        // (exact-case, NUL-terminated) string.
+        let dot = s.iter().position(|&c| c == b'.').unwrap_or(0);
+        let fn_hash = hash_cstr(fwd.add(dot + 1));
+
+        let base = {
+            let b = peb_find(fnv1a_32(&buf[..len]));
+            if b != 0 {
+                b
+            } else {
+                // e.g. an api-set target not in the loader list yet;
+                // LoadLibrary resolves api-ms-win-* virtual names too.
+                load_library(&buf[..=len])
+            }
+        };
+        if base == 0 {
+            return 0;
+        }
+        eat_lookup_depth(base, fn_hash, depth + 1)
     }
 
     /// LoadLibraryA resolved from kernel32's export table, used only when
@@ -236,6 +313,17 @@ mod imp {
 #[cfg(target_os = "windows")]
 pub use imp::{mod_handle, resolve_ptr};
 
+/// Sentinel convention shared by every lazily-resolved wrapper:
+/// resolve_ptr returns 0 when an export (or its forwarder chain) cannot
+/// be resolved, and the wrapper must bail with a type-appropriate failure
+/// value instead of transmuting+calling address 0 (instant AV; the
+/// panic=abort build gives no unwind). Wrappers use the literal
+/// `if p == 0` form per the win_ffi.rs style; this predicate pins the
+/// convention for host-side unit tests.
+pub const fn unresolved(p: usize) -> bool {
+    p == 0
+}
+
 #[cfg(test)]
 mod tests {
     use super::fnv1a_32;
@@ -260,6 +348,113 @@ mod tests {
     #[test]
     fn fnv1a_32_stable_across_calls() {
         assert_eq!(fnv1a_32(b"WriteProcessMemory"), fnv1a_32(b"WriteProcessMemory"));
+    }
+
+    // ── Zero-pointer guard convention (the crash class itself) ────────
+
+    #[test]
+    fn unresolved_only_for_zero() {
+        assert!(super::unresolved(0));
+        assert!(!super::unresolved(1));
+        assert!(!super::unresolved(usize::MAX));
+    }
+
+    /// Source-level audit: every wrapper that resolves an export through
+    /// resolve_ptr and later transmutes the result must check for the 0
+    /// sentinel first. A single missed guard is a jump to address 0 and
+    /// instant process death (panic=abort, no unwind), so this invariant
+    /// is pinned here and cannot regress silently.
+    #[test]
+    fn every_resolve_ptr_wrapper_guards_zero() {
+        let src_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files: Vec<std::path::PathBuf> = Vec::new();
+        let mut stack = vec![src_root];
+        while let Some(dir) = stack.pop() {
+            for ent in std::fs::read_dir(&dir).expect("read src dir") {
+                let p = ent.expect("dir entry").path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else if p.extension().map(|e| e == "rs").unwrap_or(false) {
+                    files.push(p);
+                }
+            }
+        }
+        let mut offenders: Vec<String> = Vec::new();
+        for f in &files {
+            let text = std::fs::read_to_string(f).expect("read source file");
+            let bytes = text.as_bytes();
+            for (idx, _) in text.match_indices("resolve_ptr(") {
+                // Look ahead from the resolve call: when a transmute
+                // follows within the same wrapper body, a zero check must
+                // appear in the window. Accepted forms: `p == 0` / `p != 0`
+                // guards and null-pointer checks (`is_null()`).
+                let mut window_end = (idx + 1500).min(text.len());
+                while window_end < text.len() && !text.is_char_boundary(window_end) {
+                    window_end += 1;
+                }
+                let window = &text[idx..window_end];
+                if !window.contains("transmute") {
+                    continue;
+                }
+                let guarded = window.contains("== 0")
+                    || window.contains("!= 0")
+                    || window.contains("is_null()");
+                if !guarded {
+                    let line = bytes[..idx].iter().filter(|&&b| b == b'\n').count() + 1;
+                    offenders.push(format!("{}:{}", f.display(), line));
+                }
+            }
+        }
+        assert!(
+            offenders.is_empty(),
+            "resolve_ptr result transmuted without a zero guard:\n{}",
+            offenders.join("\n")
+        );
+    }
+
+    // ── Forwarder-string parsing (the FindFirstStreamW crash class) ─────
+
+    #[test]
+    fn forwarder_module_basic_kernelbase() {
+        let (buf, len) = super::parse_forwarder_module(b"KERNELBASE.FindFirstStreamW\0")
+            .expect("valid forwarder");
+        assert_eq!(&buf[..len], b"kernelbase.dll");
+        assert_eq!(buf[len], 0, "NUL-terminated for LoadLibrary");
+    }
+
+    #[test]
+    fn forwarder_module_ntdll() {
+        let (buf, len) = super::parse_forwarder_module(b"NTDLL.RtlAllocateHeap\0").expect("valid");
+        assert_eq!(&buf[..len], b"ntdll.dll");
+    }
+
+    #[test]
+    fn forwarder_module_existing_dll_suffix_not_doubled() {
+        let (buf, len) = super::parse_forwarder_module(b"kernelbase.dll.Foo\0").expect("valid");
+        assert_eq!(&buf[..len], b"kernelbase.dll");
+    }
+
+    #[test]
+    fn forwarder_module_apiset_name() {
+        let (buf, len) = super::parse_forwarder_module(b"api-ms-win-core-file-l1-1-0.FindFirstFileW\0")
+            .expect("valid");
+        assert_eq!(&buf[..len], b"api-ms-win-core-file-l1-1-0.dll");
+    }
+
+    #[test]
+    fn forwarder_module_hash_matches_peb_convention() {
+        // The whole point: the parsed module must hash exactly like the
+        // lowercase name the PEB walk compares against.
+        let (buf, len) = super::parse_forwarder_module(b"KERNELBASE.FindNextStreamW\0").unwrap();
+        assert_eq!(super::fnv1a_32(&buf[..len]), super::fnv1a_32(b"kernelbase.dll"));
+    }
+
+    #[test]
+    fn forwarder_module_rejects_garbage() {
+        assert!(super::parse_forwarder_module(b"").is_none());
+        assert!(super::parse_forwarder_module(b"no-dot-here\0").is_none());
+        assert!(super::parse_forwarder_module(b".Func\0").is_none());
+        assert!(super::parse_forwarder_module(&[b'A'; 100]).is_none());
     }
 
     // Resolver cache behavior requires a real Windows module table; runs

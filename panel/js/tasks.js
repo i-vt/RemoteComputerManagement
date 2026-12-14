@@ -2,10 +2,10 @@
 //
 // The execution log is rendered from server-side records so it is shared
 // between operators and survives browser restarts:
-//   - command broadcasts come from the audit log (action = 'broadcast'),
-//     with the target count reconstructed from the per-session command log
-//   - module broadcasts come from the global command history (rows whose
-//     command starts with "broadcast module:"), grouped per invocation
+// - command broadcasts come from the audit log (action = 'broadcast'),
+// with the target count reconstructed from the per-session command log
+// - module broadcasts come from the global command history (rows whose
+// command starts with "broadcast module:"), grouped per invocation
 window.TaskManager = {
     history: [],
     mode: 'command', // 'command' or 'module'

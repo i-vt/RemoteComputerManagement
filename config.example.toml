@@ -12,6 +12,7 @@ http_prune_interval_secs = 300 # how often the HTTP listener sweeps for stale se
 http_prune_idle_secs = 3600 # idle age after which an HTTP session is pruned (seconds)
 http_body_limit_bytes = 52428800 # HTTP request body cap for C2 and API routers (bytes)
 listener_max_sessions = 1024 # max concurrent sessions accepted by one listener
+tls_client_auth = "require" # client-certificate policy for TLS/WSS C2 listeners: "require" = mTLS against the pinned CA (default), "none" = server-auth only
 session_command_channel = 100 # capacity of the per-session command channel
 audit_operator_password_len = 24 # length of the generated initial operator password (characters)
 registration_hmac_window_secs = 300 # freshness window for registration HMAC timestamps (seconds, both ways)
@@ -19,6 +20,9 @@ seen_hmac_prune_threshold = 1000 # prune the replay-cache once it grows past thi
 max_virtual_sessions = 64 # max virtual (pivot child) sessions per parent session
 extensions_dir = "./extensions" # directory containing agent extensions (.rhai scripts)
 modules_dir = "./modules" # directory containing server-side modules (.rhai scripts)
+hvnc_udp_port = 4445 # encrypted fast channel UDP port (0 = disabled; agents fall back to TLS)
+hvnc_udp_bind = "0.0.0.0" # fast-channel UDP bind address
+hvnc_udp_host = "" # public fast-channel host ("" =  / hostname)
 
 [transfer]
 max_file_size_bytes = 524288000 # max size of a single transferred file (bytes)
@@ -36,7 +40,7 @@ download_chunk_sleep_ms = 50 # pace between chunks on the single-file download p
 
 [rcm]
 storage_base = "downloads" # base directory for collected-output storage roots
-tool_name = "rcm" # tool name stamped into RCM envelopes and log paths
+tool_name = "rcm" # tool identity stamped into custody actors and log paths (used as "<tool_name>-server")
 spec_version = "2.1" # RCM spec version emitted into generated XML envelopes
 meta_cache_cap = 1024 # capacity of the sidecar metadata cache (FIFO eviction beyond this)
 chunk_slots = 8 # number of concurrent chunk-assembly slots per package
@@ -53,8 +57,8 @@ cleanup_interval_secs = 3600 # how often the background cleanup task runs (secon
 
 [agent]
 default_sleep_secs = 60 # default beacon interval baked into fresh agent builds (seconds)
-jitter_min_pct = 10 # lower jitter bound as a percentage of the sleep interval
-jitter_max_pct = 20 # upper jitter bound as a percentage of the sleep interval
+jitter_min_pct = 0 # extra check-in jitter lower bound, percent of the sleep interval; the builder-baked C2Config ms jitter applies first, this widens the sleep further (0 = no extra jitter)
+jitter_max_pct = 0 # extra check-in jitter upper bound, percent of the sleep interval (0 = no extra jitter)
 default_task_batch_size = 10 # tasks requested per check-in when the server does not say otherwise
 backoff_cap_secs = 300 # cap for exponential reconnect backoff (seconds)
 connect_timeout_secs = 15 # TCP/TLS connect timeout for the agent HTTP transport (seconds)
@@ -77,12 +81,21 @@ page_execute_read = 32 # PAGE_EXECUTE_READ memory protection
 page_noaccess = 1 # PAGE_NOACCESS memory protection
 process_all_access = 2035711 # PROCESS_ALL_ACCESS desired access mask
 create_suspended = 4 # CREATE_SUSPENDED process creation flag
-infinite = 4294967295 # INFINITE wait timeout
+infinite = 3000 # post-migration WaitForSingleObject timeout (ms); bounded 3000 by default so a failed spawn cannot hang the old process forever - 0xFFFFFFFF = true INFINITE
 wait_timeout = 258 # WAIT_TIMEOUT wait result
 wait_object_0 = 0 # WAIT_OBJECT_0 wait result
 token_query = 8 # TOKEN_QUERY desired access for token inspection
 se_debug_name = "SeDebugPrivilege" # name of the debug privilege (SE_DEBUG_NAME)
 
 [crypto]
-fingerprint_hash = "md5" # hash used for RCM fingerprint values (spec mandates md5 for v1)
-file_hash_algorithms = ["sha256", "sha1", "md5"] # hashes computed for collected-file integrity manifests
+fingerprint_hash = "md5" # hash for RCM fingerprint uid values (spec mandates md5 for v1; sha1/sha256 accepted, unknown falls back to md5)
+file_hash_algorithms = ["md5", "sha256"] # hashes for collected-file integrity sidecars, in emission order; md5+sha256 are the fixed v1 Table 2 pair, further algorithms are appended as extra <hash type="..."> elements
+
+[deps]
+depot_dir = "/opt/rcm/depot" # dependency depot root (index.json + deps/<id>/<version>.blob); RCM_DEPOT_DIR overrides
+cipher = "aes256gcm" # blob cipher: "aes256gcm" or "xchacha20poly1305"; RCM_DEP_CIPHER overrides
+preload = [] # dependency ids pushed to every new session on open; RCM_DEP_PRELOAD overrides
+
+[selfdefense]
+sandbox_policy = "decoy" # behavior when a sandbox/VM pre-flight check trips: "decoy" = print decoy_message to stderr + exit 1, "quiet-exit" = silent exit 0, "self-remove" = best-effort delete of the agent binary + exit 0, "ignore" = keep running; RCM_SANDBOX_POLICY overrides
+decoy_message = "error: while loading shared libraries: libssl.so.1.1: cannot open shared object file: No such file or directory" # stderr text for the "decoy" policy (any string; empty = silent exit 1); RCM_DECOY_MESSAGE overrides

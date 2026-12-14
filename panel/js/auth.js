@@ -1,5 +1,8 @@
 window.Auth = {
-    url: localStorage.getItem('c2_url') || 'http://127.0.0.1:8080',
+    // Default to the origin that served the panel: remote operators get
+    // a working setup with no manual entry (127.0.0.1 only ever worked for
+    // same-machine browsers and was blocked by private-network CORS).
+    url: localStorage.getItem('c2_url') || window.location.origin,
     // API key lives in sessionStorage (cleared on tab close) to limit
     // the blast radius of XSS. localStorage persists indefinitely.
     key: sessionStorage.getItem('c2_key') || '',
@@ -7,6 +10,8 @@ window.Auth = {
     role: sessionStorage.getItem('c2_role') || '',
 
     init() {
+        const urlInput = document.getElementById('api-url');
+        if(urlInput && !urlInput.value) urlInput.value = this.url;
         if(this.key) {
             this.validateAndEnter();
         } else {
@@ -30,6 +35,7 @@ window.Auth = {
             document.getElementById('login-modal').classList.add('hidden');
             this.updateUserBadge();
             if(window.API) window.API.startPolling();
+            if(window.__initManagers) window.__initManagers();
             // Fetch modules now that we have a valid key. The initial
             // DOMContentLoaded call in ModuleManager.init() runs before auth
             // is validated, so if the stored key was expired the /api/modules
@@ -90,6 +96,7 @@ window.Auth = {
             document.getElementById('login-modal').classList.add('hidden');
             this.updateUserBadge();
             if(window.API) window.API.startPolling();
+            if(window.__initManagers) window.__initManagers();
             // Same as validateAndEnter - fetch modules with the new key.
             if(window.ModuleManager) window.ModuleManager.fetchModules();
         } catch(e) {
@@ -127,6 +134,10 @@ window.Auth = {
         // Best-effort server-side revocation of THIS session's key; other
         // sessions of the same operator keep working. Local state is
         // cleared regardless of the outcome.
+        // Guard: with no active session there is nothing to tear down and
+        // reloading would just spin (this path used to fire pre-login off
+        // 401s and loop the login page every few seconds).
+        const hadSession = !!(this.key || sessionStorage.getItem('c2_key'));
         try {
             await fetch(`${this.url.replace(/\/$/, '')}/api/auth/logout`, {
                 method: 'POST',
@@ -135,7 +146,11 @@ window.Auth = {
         } catch(_) { /* server unreachable: clear locally anyway */ }
         this.clearSession();
         localStorage.removeItem('c2_url');
-        location.reload();
+        if (hadSession) {
+            location.reload();
+        } else {
+            document.getElementById('login-modal')?.classList.remove('hidden');
+        }
     },
 
     // ── Password modal (self-service change + admin reset) ───────────────

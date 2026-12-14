@@ -9,12 +9,12 @@
 //
 // Contract (Win64 fastcall), as invoked by the bootstrap built in
 // shellcode.rs:
-//   rcx = pointer to the raw DLL image (immediately after this stub)
-//   edx = ROR13 hash of the export to call after load (0x10 = none)
-//   r8 = pointer to user data blob
-//   r9d = length of user data blob
-//   [rsp+0x20]     = flags (bit0: wipe headers, bit1: obfuscate, bit2: ...)
-//   [rsp+0x28]     = base address of the shellcode itself
+// rcx = pointer to the raw DLL image (immediately after this stub)
+// edx = ROR13 hash of the export to call after load (0x10 = none)
+// r8 = pointer to user data blob
+// r9d = length of user data blob
+// [rsp+0x20] = flags (bit0: wipe headers, bit1: obfuscate, bit2: ...)
+// [rsp+0x28] = base address of the shellcode itself
 //
 // The stub maps the DLL into fresh memory, applies base relocations,
 // resolves imports via PEB walk + ROR13 hashing, calls DllMain with

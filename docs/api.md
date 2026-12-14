@@ -157,13 +157,16 @@ Scoring factors (higher = better candidate):
 
 | Factor | Points |
 |--------|--------|
-| More specific prefix (e.g. /24 vs /16) | +prefix_len |
-| Physical ethernet (`eth`, `en`) | +20 |
-| Wireless (`wlan`, `wlp`) | +10 |
-| RFC-1918 private address | +5 |
-| Docker/bridge/virtual interface | −10 |
-| Interface not UP | −50 |
-| Interface not RUNNING | −30 |
+| More specific prefix (e.g. /24 vs /16) | +prefix_len (0-32) |
+| RFC-1918 private address | +20 |
+| Physical ethernet (`eth`, `en`, `em`) | +10 |
+| Wireless (`wl*`) | +8 |
+| Docker/veth/bridge interface (`docker`, `veth`, `br-`) | −10 |
+| Interface has the UP flag | +10 |
+
+Maximum possible score is 72 (a /32 on an RFC-1918 address over a
+physical ethernet interface that is UP). There is no RUNNING-flag check.
+Candidate lines are rendered as `<iface> (<cidr>) - score <N>`.
 
 ## Modules and Extensions
 
@@ -211,7 +214,15 @@ the CLI): `platform` (`linux`, `linux-musl`, `windows`, `macos`),
 `sc_flags`, `sc_output`, `pic_src` (inline C source for `pic_c`), `pipeline`
 (e.g. `pe,donut`), `name`, `icon`, `icon_preset`, `certs_dir`, and the signing
 group `sign`, `sign_cert`, `sign_pass`, `sign_ts`, `sign_name`, `sign_url`,
-`sign_cn`, `allow_vm`.
+`sign_cn`, `allow_vm`, the DGA group `dga_seed`, `dga_window`, `dga_count`,
+`dga_tlds` (window/count/tlds are forwarded only alongside a seed), the
+cross-target override `target` (Rust triple, e.g. `aarch64-unknown-linux-musl`),
+the baked self-defense group `sandbox_policy` (`decoy`, `quiet-exit`,
+`self-remove`, `ignore`), `decoy_message`, `self_delete_on_detection`, the
+dependency-packaging group `full`, `skeleton` (deprecated no-op), `ci_profile`,
+`deps` (feature/shorthand CSV, incl. the `mem-only` token), `deps_preload`
+(`id@version` CSV), `deps_preload_dir`, `dep_abi` (`x.y.z`), and the toolchain
+escape hatch `allow_stable_leak` (throwaway dev builds only).
 
 ## IOCs
 

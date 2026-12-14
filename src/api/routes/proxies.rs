@@ -77,7 +77,7 @@ pub async fn start_proxy(
         while let Some(curr_id) = current_node {
             if let Some(sess) = sessions.get(&curr_id) {
                 // handle_sleep expects 3 args: <seconds> <jitter_min> <jitter_max>.
-                let _ = try_send_session_command(id, &sess.tx, "sleep 0 0 0".to_string(), None);
+                let _ = try_send_session_command(curr_id, &sess.tx, "sleep 0 0 0".to_string(), None); // SOW-1.3: wake the chain node we actually hold the channel for
                 chain_log.push(curr_id);
                 current_node = sess.parent_id;
             } else {
@@ -138,6 +138,11 @@ pub async fn start_proxy(
     }
     let proxies_clone = state.proxies.clone();
 
+    if let Ok(conn) = state.db.get() {
+        crate::database::audit_log(&conn, operator.id, &operator.username, "proxy_start",
+            Some(id), Some(&format!("socks_port={}", socks_port)));
+    }
+
     tokio::spawn(async move {
         eprintln!("[Proxy] Started for Session {} (Tunnel: {}, SOCKS: {})", id, tunnel_port, socks_port);
 
@@ -163,16 +168,16 @@ pub async fn start_proxy(
         // ── FIX: drive the yamux runner in its own dedicated task ────────────
         //
         // Previously the runner lived in a `select!` arm:
-        //   `_ = runner.next() => break`
+        // `_ = runner.next() => break`
         //
         // This is broken in two ways:
-        //   1. yamux MUST be polled continuously - putting it in a select! arm
-        //      means it only gets one poll per loop iteration, starving the
-        //      internal event loop of ACKs and window updates.
-        //   2. Any return from runner.next() (including normal control frames
-        //      yamux sends on connection setup) caused the arm to fire and
-        //      break the loop, dropping the connection. open_stream() then
-        //      silently fails and SOCKS traffic never flows -> timeout.
+        // 1. yamux MUST be polled continuously - putting it in a select! arm
+        // means it only gets one poll per loop iteration, starving the
+        // internal event loop of ACKs and window updates.
+        // 2. Any return from runner.next() (including normal control frames
+        // yamux sends on connection setup) caused the arm to fire and
+        // break the loop, dropping the connection. open_stream() then
+        // silently fails and SOCKS traffic never flows -> timeout.
         //
         // Spawn the runner as its own task and use a oneshot channel to
         // signal the main accept loop when the yamux connection truly dies.
@@ -251,6 +256,10 @@ pub async fn stop_proxy(
         let _ = handle.stop_tx.send(());
         if let Some(session) = state.sessions.get(&id) {
             let _ = try_send_session_command(id, &session.tx, "proxy:stop".to_string(), None);
+        }
+        if let Ok(conn) = state.db.get() {
+            crate::database::audit_log(&conn, operator.id, &operator.username, "proxy_stop",
+                Some(id), None);
         }
         (StatusCode::OK, Json(serde_json::json!({"status": "stopped"}))).into_response()
     } else {
@@ -344,6 +353,20 @@ pub async fn start_rportfwd(
         return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": "Invalid bind_port, target_host, or target_port"}))).into_response();
     }
 
+    // Optional bind address: default 0.0.0.0 (pivot listen, the feature's
+    // purpose); operators exposing a sensitive forward can pin it to loopback.
+    let bind_host = if payload.bind_host.trim().is_empty() { "0.0.0.0".to_string() } else { payload.bind_host.trim().to_string() };
+    if bind_host != "0.0.0.0" && bind_host != "127.0.0.1" && bind_host != "::1" && bind_host != "localhost" {
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": "bind_host must be 0.0.0.0, 127.0.0.1, ::1, or localhost"}))).into_response();
+    }
+    let expose = bind_host == "0.0.0.0";
+
+    // Same bar as listener creation: refuse privileged ports without OS-level
+    // privileges instead of failing at bind time.
+    if payload.bind_port < 1024 {
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": "Privileged ports (<1024) are not allowed for rportfwd"}))).into_response();
+    }
+
     {
         let rportfwds = state.rportfwds.lock().unwrap_or_else(|e| e.into_inner());
         if rportfwds.contains_key(&(id, payload.bind_port)) {
@@ -359,7 +382,16 @@ pub async fn start_rportfwd(
         }
     };
 
-    let bind_listener = match TcpListener::bind(format!("0.0.0.0:{}", payload.bind_port)).await {
+    // Pivot listens change the host's exposed surface - audit them like
+    // listener creation. Loopback binds are internal plumbing, skip the noise.
+    if expose {
+        if let Ok(conn) = state.db.get() {
+            crate::database::audit_log(&conn, operator.id, &operator.username, "rportfwd_start",
+                Some(id), Some(&format!("bind={}:{} -> {}:{}", bind_host, payload.bind_port, payload.target_host, payload.target_port)));
+        }
+    }
+
+    let bind_listener = match TcpListener::bind(format!("{}:{}", bind_host, payload.bind_port)).await {
         Ok(l) => l,
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error": format!("Failed to bind port {}: {}", payload.bind_port, e)}))).into_response(),
     };
@@ -397,6 +429,12 @@ pub async fn start_rportfwd(
         return (StatusCode::SERVICE_UNAVAILABLE, Json(serde_json::json!({
             "error": "Session command queue is full or closed"
         }))).into_response();
+    }
+
+    if let Ok(conn) = state.db.get() {
+        crate::database::audit_log(&conn, operator.id, &operator.username, "rportfwd_start",
+            Some(id), Some(&format!("bind_port={} target={}:{}",
+                payload.bind_port, payload.target_host, payload.target_port)));
     }
 
     let rportfwds_clone = state.rportfwds.clone();
@@ -447,14 +485,19 @@ pub async fn start_rportfwd(
                         tokio::spawn(async move {
                             match ctrl.open_stream().await {
                                 Ok(tun) => {
+                                    eprintln!("[rportfwd] yamux stream opened for {}", peer);
                                     let (mut ri, mut wi) = tokio::io::split(client_sock);
                                     let (mut ro, mut wo) = tokio::io::split(
                                         FuturesAsyncReadCompatExt::compat(tun),
                                     );
-                                    let _ = tokio::try_join!(
-                                        tokio::io::copy(&mut ri, &mut wo),
-                                        tokio::io::copy(&mut ro, &mut wi),
-                                    );
+                                    let up = tokio::io::copy(&mut ri, &mut wo);
+                                    let dn = tokio::io::copy(&mut ro, &mut wi);
+                                    match tokio::try_join!(up, dn) {
+                                        Ok((u, d)) => eprintln!(
+                                            "[rportfwd] stream closed {} (up={}B dn={}B)", peer, u, d),
+                                        Err(e) => eprintln!(
+                                            "[rportfwd] stream error {}: {}", peer, e),
+                                    }
                                 }
                                 Err(e) => {
                                     eprintln!("[rportfwd] open_stream failed: {}", e);
@@ -504,6 +547,10 @@ pub async fn stop_rportfwd(
         let _ = handle.stop_tx.send(());
         if let Some(session) = state.sessions.get(&id) {
             let _ = try_send_session_command(id, &session.tx, format!("rportfwd:stop {}", handle.tunnel_port), None);
+        }
+        if let Ok(conn) = state.db.get() {
+            crate::database::audit_log(&conn, operator.id, &operator.username, "rportfwd_stop",
+                Some(id), Some(&format!("bind_port={}", bind_port)));
         }
         (StatusCode::OK, Json(serde_json::json!({"status": "stopped"}))).into_response()
     } else {

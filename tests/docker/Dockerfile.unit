@@ -88,9 +88,13 @@ COPY examples/ ./examples/
 # COPY doesn't support shell redirection ("|| true") — use RUN instead.
 RUN mkdir -p modules extensions
 
-# Compile the library in test mode. --tests compiles all test harness
-# binaries but does NOT run them yet; that happens in the next stage.
-# We compile here so the test stage only needs to execute, not rebuild.
+# NOTE: compilation deliberately does NOT happen at image-build time.
+# Baking the full target/ tree into the image produced a multi-GB layer
+# that the containerd image store had to export and re-extract on every
+# CI run (slow, and it wedged the exporter under disk pressure). Instead
+# the compose file mounts a named volume at /build/target and `cargo test`
+# compiles incrementally at container start. First run pays the full
+# compile; later runs only rebuild what changed.
 #
 # LITECRYT_ENCRYPT_KEY: litcrypt requires a key at compile time. In
 # production this is set from the build environment; for tests we supply
@@ -98,8 +102,6 @@ RUN mkdir -p modules extensions
 # obfuscates string literals and the test binary uses the same key for
 # both encryption and decryption.
 ENV LITCRYPT_ENCRYPT_KEY="rcm-unit-test-dummy-key-0000000000"
-
-RUN cargo test --no-run --locked 2>&1
 
 # ── Stage 3: run tests ─────────────────────────────────────────────────
 FROM build AS test

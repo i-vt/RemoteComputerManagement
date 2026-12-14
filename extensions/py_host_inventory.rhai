@@ -1,26 +1,26 @@
-// py_host_inventory.rhai — agent-side extension (runs inside the agent)
+// py_host_inventory.rhai - agent-side extension (runs inside the agent)
 //
 // Collects a full host inventory through a real CPython subprocess (the
 // Python bridge, src/agent/scripting/python.rs). Python is used purely as a
-// portable stdlib toolkit here — no pip packages are needed.
+// portable stdlib toolkit here - no pip packages are needed.
 //
 // Usage (args array):
-//   args[0] = venv path      (optional, default "/tmp/.rcm_inv_venv")
-//   args[1] = report label   (optional, default "default"; used as the
-//                             state-store key suffix and report header)
+// args[0] = venv path (optional, default "/tmp/.rcm_inv_venv")
+// args[1] = report label (optional, default "default"; used as the
+// state-store key suffix and report header)
 //
 // Examples:
-//   ext:load <base64(script)>                              -> defaults
-//   ext:load <base64(script)> /var/tmp/inv prod-box-01    -> custom venv + label
+// ext:load <base64(script)> -> defaults
+// ext:load <base64(script)> /var/tmp/inv prod-box-01 -> custom venv + label
 //
 // What it demonstrates:
-//   • interpreter bootstrap   (internal_python_ensure)
-//   • venv lifecycle          (internal_venv_exists / internal_venv_create_with)
-//   • code exec with JSON out (internal_python_in_venv_json)
-//   • JSON field extraction   (internal_json_get, dotted paths)
-//   • cross-run mutex         (internal_mutex_create / internal_mutex_release)
-//   • shared KV state         (internal_state_set / internal_state_get)
-//   • bridge logging          (print_python_log)
+// • interpreter bootstrap (internal_python_ensure)
+// • venv lifecycle (internal_venv_exists / internal_venv_create_with)
+// • code exec with JSON out (internal_python_in_venv_json)
+// • JSON field extraction (internal_json_get, dotted paths)
+// • cross-run mutex (internal_mutex_create / internal_mutex_release)
+// • shared KV state (internal_state_set / internal_state_get)
+// • bridge logging (print_python_log)
 //
 // The collected JSON is cached in the agent state store under
 // "py_host_inventory.<label>.json" so later extensions can reuse it without
@@ -30,8 +30,8 @@
 
 fn collect(venv, label) {
     // 1. Make sure some Python exists on the target. Checks PATH first, then
-    //    an existing portable runtime, then the OS package manager, then
-    //    downloads python-build-standalone into install_dir.
+    // an existing portable runtime, then the OS package manager, then
+    // downloads python-build-standalone into install_dir.
     print_python_log("py_host_inventory: ensuring interpreter");
     let interp = internal_python_ensure("/tmp/.rcm_py_runtime");
     if interp.starts_with("Error") {
@@ -39,8 +39,8 @@ fn collect(venv, label) {
     }
 
     // 2. Reuse the venv if one is already valid; otherwise create it with the
-    //    interpreter we just ensured (create_with, because a portable runtime
-    //    is not necessarily on PATH for the plain internal_venv_create).
+    // interpreter we just ensured (create_with, because a portable runtime
+    // is not necessarily on PATH for the plain internal_venv_create).
     if internal_venv_exists(venv) != "true" {
         print_python_log("py_host_inventory: creating venv at " + venv);
         let made = internal_venv_create_with(interp, venv);
@@ -50,13 +50,13 @@ fn collect(venv, label) {
     }
 
     // 3. Run the inventory. The Python side prints exactly ONE JSON line to
-    //    stdout; internal_python_in_venv_json returns just that line.
-    //    stdlib only, single-quoted strings only, no backslashes (chr(92) is
-    //    used for Windows).
+    // stdout; internal_python_in_venv_json returns just that line.
+    // stdlib only, single-quoted strings only, no backslashes (chr(92) is
+    // used for Windows).
     //
-    //    Rhai string literals cannot span multiple lines ("Open string is not
-    //    terminated"), so the Python source is assembled from an array of
-    //    line literals joined by newlines.
+    // Rhai string literals cannot span multiple lines ("Open string is not
+    // terminated"), so the Python source is assembled from an array of
+    // line literals joined by newlines.
     let py_code = [
         "import json, os, platform, shutil, socket",
         "",

@@ -1,25 +1,25 @@
-// py_showcase_orchestrator.rhai — server-side module
+// py_showcase_orchestrator.rhai - server-side module
 //
 // Deploys the agent-side "py_bridge_showcase" extension and passes arguments
 // through to it. Demonstrates the division of labor: the module engine on
 // the server has NO Python bindings (only send_c2_command,
-// send_c2_extension, random_hex_key) — every Python capability lives in the
+// send_c2_extension, random_hex_key) - every Python capability lives in the
 // agent-side extension, and the module's job is orchestration.
 //
 // All module args are forwarded verbatim to the extension:
-//   args[0] = venv path    ("auto"/"-" or omitted = OS-aware default:
-//                           %TEMP% on Windows, /tmp elsewhere)
-//   args[1] = sections     ("all" or a comma list, e.g. "1,3,4,7")
-//   args[2] = "install"    -> extension bootstraps Python up front when the
-//                             target has none, then demos it in section 10
-//   args[3] = "offensive"  -> extension also runs section 9 (offensive tiers)
+// args[0] = venv path ("auto"/"-" or omitted = OS-aware default:
+// %TEMP% on Windows, /tmp elsewhere)
+// args[1] = sections ("all" or a comma list, e.g. "1,3,4,7")
+// args[2] = "install" -> extension bootstraps Python up front when the
+// target has none, then demos it in section 10
+// args[3] = "offensive" -> extension also runs section 9 (offensive tiers)
 //
 // Run:
-//   • per session:  POST /api/hosts/:id/modules/py_showcase_orchestrator
-//                   {"args": ["/var/tmp/sv", "all", "", "offensive"]}
-//   • broadcast:    POST /api/broadcast/module
-//                   {"module_name": "py_showcase_orchestrator", "args": [...]}
-//   • panel:        Scripts page -> Modules tab -> Run / Broadcast
+// • per session: POST /api/hosts/:id/modules/py_showcase_orchestrator
+// {"args": ["/var/tmp/sv", "all", "", "offensive"]}
+// • broadcast: POST /api/broadcast/module
+// {"module_name": "py_showcase_orchestrator", "args": [...]}
+// • panel: Scripts page -> Modules tab -> Run / Broadcast
 //
 // Declares run(session_id, args); the runner falls back to an empty args
 // array when the module is invoked without arguments.

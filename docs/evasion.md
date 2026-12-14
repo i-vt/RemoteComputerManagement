@@ -148,6 +148,36 @@ out with `--allow-vm`. The check false-positives on mainstream cloud VPS
 targets, which are legitimate KVM guests - pass `--allow-vm` when the target
 is a known cloud VM, leave it enabled for workstation hunts.
 
+## Sandbox Decoy Policy
+
+What the agent does when a pre-flight check trips (VM/sandbox battery,
+parent allowlist, guardrails, anti-debug battery) is configurable via the
+`[selfdefense]` config section, two env vars, and two builder flags. The
+precedence, highest first:
+
+1. **Builder-baked** (`--sandbox-policy` / `--decoy-message`, packed into
+   the C2Config blob) - always wins when set
+2. **Environment** (`RCM_SANDBOX_POLICY` / `RCM_DECOY_MESSAGE`)
+3. **Config file** (`[selfdefense]` `sandbox_policy` / `decoy_message`)
+4. **Built-in defaults** (policy `decoy`, fake libssl loader error)
+
+Policies:
+
+| Policy | Behavior |
+|--------|----------|
+| `decoy` (default) | print `decoy_message` to stderr, exit 1 |
+| `quiet-exit` | exit 0, no output |
+| `self-remove` | best-effort delete of the agent binary (Linux: unlink of the running inode; Windows: rename + detached `cmd /c del`), exit 0, no output |
+| `ignore` | do not exit; the battery result is discarded and the agent keeps running |
+
+An empty `decoy_message` turns `decoy` into a silent exit 1. An unknown
+policy string (any layer) fails closed to the default decoy. A build
+compiled with `--allow-vm` forces the policy to `ignore` regardless of
+every other layer - allow-vm builds are meant to run inside VMs, so no
+environment check may self-terminate them; combining `--allow-vm` with
+`--sandbox-policy`/`--decoy-message` drops the decoy settings and prints a
+warning at build time.
+
 ## OPSEC Considerations
 
 - Run `evasion:patch_all` before `inmem:dotnet` or `inmem:bof` - ETW will otherwise log the assembly load

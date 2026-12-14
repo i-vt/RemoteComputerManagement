@@ -3,18 +3,18 @@
 //
 // These tests drive the same API surface that session.rs uses on receipt of
 // `file:data` / `file:chunk` wire messages:
-//   PackageManager::store_collected / store_collected_chunk
+// PackageManager::store_collected / store_collected_chunk
 //
 // Every test is hermetic: packages are created inside a `tempfile::TempDir`,
 // never in the real downloads/ tree.
 //
 // Test groups:
-//   - Single-shot round-trips (small files, zero-byte files, binary content)
-//   - Multi-chunk assembly (exact boundary, remainder, large content)
-//   - Mid-transfer .part semantics and out-of-order rejection
-//   - Re-collection counter semantics (no silent overwrite)
-//   - Path traversal containment
-//   - Concurrent packages isolated (two targets, one base dir)
+// - Single-shot round-trips (small files, zero-byte files, binary content)
+// - Multi-chunk assembly (exact boundary, remainder, large content)
+// - Mid-transfer .part semantics and out-of-order rejection
+// - Re-collection counter semantics (no silent overwrite)
+// - Path traversal containment
+// - Concurrent packages isolated (two targets, one base dir)
 
 use rcm::rcm::{CollectedMeta, PackageManager};
 use std::path::{Path, PathBuf};
@@ -46,7 +46,7 @@ fn sidecar(pkg: &PackageManager, rel: &str) -> PathBuf {
 fn store_in_chunks(pkg: &PackageManager, path: &str, content: &[u8], chunk_size: usize) {
     if content.is_empty() {
         let fin = pkg
-            .store_collected_chunk(path, 0, 1, b"", path, &CollectedMeta::default())
+            .store_collected_chunk(path, 0, 1, b"", path, &CollectedMeta::default(), None)
             .expect("empty chunk");
         assert!(fin, "single empty chunk must finalize");
         return;
@@ -55,7 +55,7 @@ fn store_in_chunks(pkg: &PackageManager, path: &str, content: &[u8], chunk_size:
     let total = chunks.len() as u64;
     for (i, chunk) in chunks.iter().enumerate() {
         let fin = pkg
-            .store_collected_chunk(path, i as u64, total, chunk, path, &CollectedMeta::default())
+            .store_collected_chunk(path, i as u64, total, chunk, path, &CollectedMeta::default(), None)
             .unwrap_or_else(|e| panic!("chunk {}/{} failed: {}", i + 1, total, e));
         assert_eq!(fin, i as u64 + 1 == total, "finalization flag on chunk {}", i);
     }
@@ -177,7 +177,7 @@ fn part_file_exists_only_mid_transfer() {
     let p = pkg(dir.path(), "HOST-A");
 
     let fin = p
-        .store_collected_chunk("f.bin", 0, 3, b"a", "t-f", &CollectedMeta::default())
+        .store_collected_chunk("f.bin", 0, 3, b"a", "t-f", &CollectedMeta::default(), None)
         .unwrap();
     assert!(!fin, "chunk 0 of 3 is not final");
     let part = collected(&p, "f.bin.part");
@@ -185,8 +185,8 @@ fn part_file_exists_only_mid_transfer() {
     assert!(collected(&p, "f.bin.part.state").is_file(), "state file must exist");
     assert!(!collected(&p, "f.bin").exists(), "final file must not exist yet");
 
-    assert!(!p.store_collected_chunk("f.bin", 1, 3, b"b", "t-f", &CollectedMeta::default()).unwrap());
-    assert!(p.store_collected_chunk("f.bin", 2, 3, b"c", "t-f", &CollectedMeta::default()).unwrap());
+    assert!(!p.store_collected_chunk("f.bin", 1, 3, b"b", "t-f", &CollectedMeta::default(), None).unwrap());
+    assert!(p.store_collected_chunk("f.bin", 2, 3, b"c", "t-f", &CollectedMeta::default(), None).unwrap());
 
     assert!(!part.exists(), ".part must be renamed away on finalize");
     assert!(!collected(&p, "f.bin.part.state").exists(), "state file removed");
@@ -198,15 +198,15 @@ fn out_of_order_chunk_is_rejected_and_part_kept() {
     let dir = tempfile::tempdir().unwrap();
     let p = pkg(dir.path(), "HOST-A");
 
-    p.store_collected_chunk("f.bin", 0, 3, b"a", "t-f", &CollectedMeta::default())
+    p.store_collected_chunk("f.bin", 0, 3, b"a", "t-f", &CollectedMeta::default(), None)
         .unwrap();
-    let r = p.store_collected_chunk("f.bin", 2, 3, b"c", "t-f", &CollectedMeta::default());
+    let r = p.store_collected_chunk("f.bin", 2, 3, b"c", "t-f", &CollectedMeta::default(), None);
     assert!(r.is_err(), "out-of-order chunk must be rejected");
     assert!(collected(&p, "f.bin.part").is_file(), ".part kept for resumption");
 
     // The transfer can still resume correctly afterwards.
-    assert!(!p.store_collected_chunk("f.bin", 1, 3, b"b", "t-f", &CollectedMeta::default()).unwrap());
-    assert!(p.store_collected_chunk("f.bin", 2, 3, b"c", "t-f", &CollectedMeta::default()).unwrap());
+    assert!(!p.store_collected_chunk("f.bin", 1, 3, b"b", "t-f", &CollectedMeta::default(), None).unwrap());
+    assert!(p.store_collected_chunk("f.bin", 2, 3, b"c", "t-f", &CollectedMeta::default(), None).unwrap());
     assert_rcm_layout(&p, "f.bin", b"abc");
 }
 
@@ -215,10 +215,10 @@ fn chunk_indices_validated() {
     let dir = tempfile::tempdir().unwrap();
     let p = pkg(dir.path(), "HOST-A");
     assert!(p
-        .store_collected_chunk("f.bin", 0, 0, b"x", "t-f", &CollectedMeta::default())
+        .store_collected_chunk("f.bin", 0, 0, b"x", "t-f", &CollectedMeta::default(), None)
         .is_err());
     assert!(p
-        .store_collected_chunk("f.bin", 5, 5, b"x", "t-f", &CollectedMeta::default())
+        .store_collected_chunk("f.bin", 5, 5, b"x", "t-f", &CollectedMeta::default(), None)
         .is_err());
 }
 
@@ -248,16 +248,16 @@ fn chunk_zero_restarts_in_progress_transfer() {
     let dir = tempfile::tempdir().unwrap();
     let p = pkg(dir.path(), "HOST-A");
 
-    p.store_collected_chunk("trunc.bin", 0, 2, &[0xAA; 100], "t-tr", &CollectedMeta::default())
+    p.store_collected_chunk("trunc.bin", 0, 2, &[0xAA; 100], "t-tr", &CollectedMeta::default(), None)
         .unwrap();
     // Restart at chunk 0 - accepted, stale state gone.
     assert!(!p
-        .store_collected_chunk("trunc.bin", 0, 2, &[0xCC; 50], "t-tr", &CollectedMeta::default())
+        .store_collected_chunk("trunc.bin", 0, 2, &[0xCC; 50], "t-tr", &CollectedMeta::default(), None)
         .unwrap());
 
     // Finish the restarted transfer; content is the restarted bytes only.
     assert!(p
-        .store_collected_chunk("trunc.bin", 1, 2, &[0xBB; 100], "t-tr", &CollectedMeta::default())
+        .store_collected_chunk("trunc.bin", 1, 2, &[0xBB; 100], "t-tr", &CollectedMeta::default(), None)
         .unwrap());
     let data = std::fs::read(collected(&p, "trunc.bin")).unwrap();
     assert_eq!(data.len(), 150);
@@ -297,10 +297,10 @@ fn concurrent_packages_write_to_separate_roots() {
     let pb = pkg(dir.path(), "HOST-B");
 
     // Interleave chunk saves from two separate logical transfers.
-    assert!(!pa.store_collected_chunk("file.bin", 0, 2, b"A0", "t-a", &CollectedMeta::default()).unwrap());
-    assert!(!pb.store_collected_chunk("file.bin", 0, 2, b"B0", "t-b", &CollectedMeta::default()).unwrap());
-    assert!(pa.store_collected_chunk("file.bin", 1, 2, b"A1", "t-a", &CollectedMeta::default()).unwrap());
-    assert!(pb.store_collected_chunk("file.bin", 1, 2, b"B1", "t-b", &CollectedMeta::default()).unwrap());
+    assert!(!pa.store_collected_chunk("file.bin", 0, 2, b"A0", "t-a", &CollectedMeta::default(), None).unwrap());
+    assert!(!pb.store_collected_chunk("file.bin", 0, 2, b"B0", "t-b", &CollectedMeta::default(), None).unwrap());
+    assert!(pa.store_collected_chunk("file.bin", 1, 2, b"A1", "t-a", &CollectedMeta::default(), None).unwrap());
+    assert!(pb.store_collected_chunk("file.bin", 1, 2, b"B1", "t-b", &CollectedMeta::default(), None).unwrap());
 
     assert_eq!(std::fs::read(collected(&pa, "file.bin")).unwrap(), b"A0A1");
     assert_eq!(std::fs::read(collected(&pb, "file.bin")).unwrap(), b"B0B1");

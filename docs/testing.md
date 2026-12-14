@@ -169,6 +169,29 @@ The root image gates on `--lib` only; the full `cargo test` (including every
 `tools/string_audit.sh` over the built Windows agent, failing the image if
 any path or Rust fingerprint string leaked.
 
+### Windows Cross-Compile Gate
+
+**BLUF: before pushing changes that touch windows-gated code, run
+`tools/check-windows-cross.sh`.** Every Windows FFI branch sits behind
+`#[cfg(target_os = "windows")]`, so a Linux `cargo check`/`cargo test`
+never resolves it; breakage only shows when the Docker `agents` stage
+cross-compiles the library for `x86_64-pc-windows-gnu` - the most
+expensive place to find a typo. The script runs that exact compile for
+both feature profiles:
+
+```bash
+tools/check-windows-cross.sh
+# 1. cargo check --target x86_64-pc-windows-gnu --lib
+# 2. cargo check --target x86_64-pc-windows-gnu --lib #        --no-default-features --features core
+```
+
+Prerequisites (the script fails fast with setup hints when missing):
+
+```bash
+rustup target add x86_64-pc-windows-gnu
+apt-get install -y gcc-mingw-w64-x86-64   # libsqlite3-sys compiles bundled C even for check
+```
+
 ### Three Agents in the Integration Stack
 
 The integration stack runs three agents simultaneously:
@@ -178,6 +201,174 @@ The integration stack runs three agents simultaneously:
 | `agent-1` | TLS :4443 | Persistent | Standard command execution, proxy, rportfwd |
 | `agent-2` | HTTP :4480 | Persistent | HTTP transport coverage, topology |
 | `agent-hibernation` | TLS :4443 | Hibernation | Task queue tests (test_12), builder feature tests (test_10) |
+
+## Windows Smoke (optional)
+
+BLUF: `tools/windows_smoke.sh` is an OPTIONAL end-to-end check that copies
+a Windows agent binary to a throwaway Windows box over SSH, starts it,
+waits for its session on a TEST C2 server, runs one benign command
+(`shell echo RCM-WINDOWS-SMOKE-OK`), verifies the marker in the command
+output, then kills the agent process and deletes the binary.
+
+It never fails a build because the environment is absent: every missing
+precondition prints `WINDOWS SMOKE SKIPPED: <reason>` and exits 0. A
+failure after the agent is deployed (no check-in within 120 s, marker
+missing from the output) exits 1, so a real regression on a working box
+is visible in the log.
+
+The Jenkins stage `Windows Smoke (optional)` runs the script only when
+`WINDOWS_SMOKE_HOST` is set, and wraps it in
+`catchError(buildResult: 'SUCCESS', stageResult: 'FAILURE')`: the stage
+turns red in the UI on failure but never changes the overall build result
+by itself.
+
+### Environment variables
+
+| Variable | Required | Purpose |
+|----------|----------|---------|
+| `WINDOWS_SMOKE_HOST` | yes - enables the stage | Hostname/IP of the Windows test box (OpenSSH server, cmd default shell) |
+| `WINDOWS_SMOKE_USER` | yes | SSH user on the box |
+| `WINDOWS_SMOKE_PASSWORD` | yes | SSH password (handed to ssh/scp via a temp `SSH_ASKPASS` helper, never on a command line) |
+| `TEST_C2_HOST` | yes* | Test C2 host the agent calls home to. Also used to build the agent with `--allow-vm --platform windows` when no `dist/exe_windows_*.exe` exists |
+| `TEST_C2_PORT` | yes* | Test listener port for the on-the-fly agent build |
+| `TEST_C2_API_URL` | no | C2 API base URL. Default: `http://$TEST_C2_HOST:8080` |
+| `TEST_C2_API_PORT` | no | Port used in the default API URL. Default: `8080` |
+| `TEST_C2_API_KEY` | yes | API key used to poll `/api/hosts` and read command output |
+
+\* required when the script must build the agent itself and for the
+default API URL.
+
+### Example Jenkins env config
+
+Set these under *Manage Jenkins -> System -> Global properties ->
+Environment variables*, or in the job's `environment {}` block:
+
+```groovy
+// Example only. Prefer Jenkins credentials bindings for real secrets.
+environment {
+  WINDOWS_SMOKE_HOST     = '192.0.2.50'
+  WINDOWS_SMOKE_USER     = 'smoke'
+  WINDOWS_SMOKE_PASSWORD = credentials('win-smoke-password')
+  TEST_C2_HOST           = '192.0.2.10'
+  TEST_C2_PORT           = '4443'
+  TEST_C2_API_URL        = 'http://192.0.2.10:8080'
+  TEST_C2_API_KEY        = credentials('test-c2-api-key')
+}
+```
+
+Manual run from the repo root (same contract):
+
+```bash
+WINDOWS_SMOKE_HOST=192.0.2.50 \
+WINDOWS_SMOKE_USER=smoke \
+WINDOWS_SMOKE_PASSWORD=... \
+TEST_C2_HOST=192.0.2.10 \
+TEST_C2_API_KEY=... \
+./tools/windows_smoke.sh
+```
+
+## Windows Functional Suite (optional)
+
+BLUF: `tools/windows_functional_tests.sh` is a dedicated, segmented
+end-to-end functional test suite for the Windows agent. It builds (or
+reuses) a console-subsystem agent, registers its `build_keys` row into
+the test C2 database, deploys it to a Windows test box over a HELD ssh
+session, waits for its `os==windows` session on the C2 API, runs the
+requested functional segments with real assertions, prints a per-segment
+PASS/FAIL report plus a JSON summary, and cleans up the agent, the held
+ssh and the remote temp dir via an EXIT trap.
+
+Like the smoke test, it never fails a build because the environment is
+absent: every missing precondition prints
+`WINDOWS FUNCTIONAL SKIPPED: <reason>` and exits 0. A failure after
+deployment starts (no check-in, failed assertion) exits 1, so a real
+regression on a working box is visible.
+
+### Segments
+
+Segments are independently runnable: `WINFUNCS_SEGMENTS` selects which
+ones run (comma list, default all), `WINFUNCS_SKIP` suppresses
+individual ones. Each segment prints
+`SEGMENT <name>: PASS|FAIL (<n> checks)` and the run ends with totals
+and a JSON summary on stdout.
+
+| Segment | Checks |
+|---------|--------|
+| `core` | `shell whoami`, exit code 42 propagation, stderr capture, 50-line output integrity |
+| `fs` | `fs:ls C:\`, `file:write`/`file:read` roundtrip, 1 MB upload with agent-side SHA-256 cross-check (`certutil -hashfile`), `file:read` error path |
+| `ext` | `ext:load` of `sysinfo` (validated "CLIENT TELEMETRY" output), `ps`, `env_audit`; output polled until the background job's final output (up to 120 s each); agent alive afterwards |
+| `media` | `Set-Clipboard` + `clipboard_thief` roundtrip, `screenshot` accepted plus artifact visible in `/api/hosts/:id/screenshots` within 120 s, `mediapack` recorded in the session dep ledger (`/api/sessions/:id/modules`) |
+| `cred` | `cred_sweep` and `cred_dump` return structured output WITHOUT killing the agent; `cred_chrome` and `cred_firefox` assert a structured report and agent survival only (stores may be empty on the box) |
+| `persist` | `persist:startup` install + `persist:list` + `persist:startup_remove`; `persist:run` install + list + `persist:run_remove`; cleanup asserted |
+| `net` | rportfwd start + list + stop via the API, SOCKS proxy start + an https curl through the proxy to the C2 + stop |
+| `pty` | open + attach-then-write marker + read within 60 s + close (`/api/sessions/:id/pty`) |
+| `ads` | seed file with an ADS stream via `ads:write`, `ads:list` positive (stream named), `ads:list` on a missing file (error path), agent alive |
+| `soak` | 10 minutes (`WINFUNCS_SOAK_SECS`) of a light op every 20 s rotating shell / fs / ext; asserts every op, then agent alive, `last_seen_secs` fresh and end-of-run response latency sane |
+
+### Environment variables
+
+| Variable | Required | Purpose |
+|----------|----------|---------|
+| `WIN_HOST` | yes - enables the suite | Hostname/IP of the Windows test box (OpenSSH server, cmd default shell) |
+| `WIN_USER` | yes | ssh user on the box |
+| `WIN_PASSWORD` | yes | ssh password (temp `SSH_ASKPASS` helper, never on a command line) |
+| `API_KEY` | yes | X-API-KEY for the C2 API |
+| `API_URL` | no | C2 API base URL. Default: `http://127.0.0.1:8081` |
+| `TEST_C2_HOST` | yes* | Host the agent calls home to; also used for the net segment |
+| `TEST_C2_PORT` | no | Agent listener port. Default: `8443` |
+| `TEST_C2_TRANSPORT` | no | Agent transport for fresh builds. Default: `tls` |
+| `WINFUNCS_SEGMENTS` | no | Comma list of segments to run. Default: all |
+| `WINFUNCS_SKIP` | no | Comma list of segments to suppress |
+| `WINFUNCS_SERVER_DB` | no | C2 sqlite DB the build is registered into. Default: `/root/rcm-test/c2_audit.db` |
+| `WINFUNCS_SOURCE_DB` | no | Builder-side sqlite DB holding `build_keys`. Default: `/root/rcm-dev/c2_audit.db` |
+| `WINFUNCS_AGENT_MAX_AGE` | no | Max age (s) for a `dist/` exe to count as fresh. Default: `86400` |
+| `WINFUNCS_AGENT_MIN_AGE` | no | Min age (s); younger exes may be mid-write by a concurrent build. Default: `60` |
+| `WINFUNCS_SOAK_SECS` | no | Soak duration. Default: `600` |
+| `AGENT_KEEP` | no | `1` leaves the agent running and the remote dir in place for debugging. Default: `0` |
+
+\* required when the script must build the agent itself.
+
+If the reused `dist/` exe does not check in within 120 s, the suite
+automatically retries once with its own builder build before failing -
+dist exes produced by other runs on a shared box are not guaranteed to
+beacon against your C2.
+
+`Jenkinsfile.winfuncs` wires the suite into a standalone pipeline: it
+runs only when the controller defines `WIN_HOST` (System.getenv pattern,
+same as the main Jenkinsfile's `WINDOWS_SMOKE_HOST` gate), wraps the run
+in `catchError` so the overall build stays green, and always cleans up
+stray held-ssh deploy helpers afterwards.
+
+### Example Jenkins env config
+
+```groovy
+// Example only. Prefer Jenkins credentials bindings for real secrets.
+environment {
+  WIN_HOST         = '192.0.2.50'
+  WIN_USER         = 'administrator'
+  WIN_PASSWORD     = credentials('win-funcs-password')
+  API_URL          = 'http://192.0.2.10:8081'
+  API_KEY          = credentials('test-c2-api-key')
+  TEST_C2_HOST     = '192.0.2.10'
+  TEST_C2_PORT     = '8443'
+  WINFUNCS_SEGMENTS = 'core,fs,ext,media'
+  WINFUNCS_SKIP     = 'soak'
+}
+```
+
+Manual run from the repo root (same contract):
+
+```bash
+API_URL=http://127.0.0.1:8081 \
+API_KEY=... \
+WIN_HOST=192.0.2.50 \
+WIN_USER=administrator \
+WIN_PASSWORD=... \
+TEST_C2_HOST=192.0.2.10 \
+TEST_C2_PORT=8443 \
+WINFUNCS_SEGMENTS=core,fs \
+./tools/windows_functional_tests.sh
+```
 
 ## Writing New Tests
 

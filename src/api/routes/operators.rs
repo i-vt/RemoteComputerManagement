@@ -181,8 +181,10 @@ pub async fn login(
             }))).into_response()
         }
         _ => {
-            // The attempt was already recorded up-front, before the
-            // password check, so there is nothing to do here.
+            // Record failed attempts in the audit trail (username only -
+            // the presented password is never persisted).
+            let detail = format!("failed login for '{}' from {}", payload.username, client_ip);
+            database::audit_log(&conn, 0, "system", "login_failed", None, Some(&detail));
             (StatusCode::UNAUTHORIZED, Json(serde_json::json!({"error": "Invalid credentials"}))).into_response()
         }
     }

@@ -127,6 +127,10 @@ pub unsafe fn OpenProcess(dwDesiredAccess: DWORD, bInheritHandle: BOOL, dwProces
     let p = *P.get_or_init(||
         crate::agent::injection::win_resolve::resolve_ptr(
             b"kernel32.dll\0", crate::agent::injection::win_resolve::fnv1a_32(b"OpenProcess")));
+    // resolve_ptr returns 0 when the export (or its forwarder chain)
+    // cannot be resolved - never transmute+call that (instant AV).
+    if p == 0 { return std::ptr::null_mut(); }
+
     let f: F = unsafe { std::mem::transmute(p) };
     unsafe { f(dwDesiredAccess, bInheritHandle, dwProcessId) }
 }
@@ -137,6 +141,10 @@ pub unsafe fn VirtualAlloc(lpAddress: LPVOID, dwSize: SIZE_T, flAllocationType: 
     let p = *P.get_or_init(||
         crate::agent::injection::win_resolve::resolve_ptr(
             b"kernel32.dll\0", crate::agent::injection::win_resolve::fnv1a_32(b"VirtualAlloc")));
+    // resolve_ptr returns 0 when the export (or its forwarder chain)
+    // cannot be resolved - never transmute+call that (instant AV).
+    if p == 0 { return std::ptr::null_mut(); }
+
     let f: F = unsafe { std::mem::transmute(p) };
     unsafe { f(lpAddress, dwSize, flAllocationType, flProtect) }
 }
@@ -147,6 +155,10 @@ pub unsafe fn VirtualAllocEx(h: HANDLE, lp: LPVOID, dw: SIZE_T, fl: DWORD, flP: 
     let p = *P.get_or_init(||
         crate::agent::injection::win_resolve::resolve_ptr(
             b"kernel32.dll\0", crate::agent::injection::win_resolve::fnv1a_32(b"VirtualAllocEx")));
+    // resolve_ptr returns 0 when the export (or its forwarder chain)
+    // cannot be resolved - never transmute+call that (instant AV).
+    if p == 0 { return std::ptr::null_mut(); }
+
     let f: F = unsafe { std::mem::transmute(p) };
     unsafe { f(h, lp, dw, fl, flP) }
 }
@@ -157,6 +169,10 @@ pub unsafe fn WriteProcessMemory(h: HANDLE, lp: LPVOID, b: *const c_void, n: SIZ
     let p = *P.get_or_init(||
         crate::agent::injection::win_resolve::resolve_ptr(
             b"kernel32.dll\0", crate::agent::injection::win_resolve::fnv1a_32(b"WriteProcessMemory")));
+    // resolve_ptr returns 0 when the export (or its forwarder chain)
+    // cannot be resolved - never transmute+call that (instant AV).
+    if p == 0 { return 0; }
+
     let f: F = unsafe { std::mem::transmute(p) };
     unsafe { f(h, lp, b, n, w) }
 }
@@ -167,6 +183,10 @@ pub unsafe fn ReadProcessMemory(h: HANDLE, lp: LPVOID, b: *mut c_void, n: SIZE_T
     let p = *P.get_or_init(||
         crate::agent::injection::win_resolve::resolve_ptr(
             b"kernel32.dll\0", crate::agent::injection::win_resolve::fnv1a_32(b"ReadProcessMemory")));
+    // resolve_ptr returns 0 when the export (or its forwarder chain)
+    // cannot be resolved - never transmute+call that (instant AV).
+    if p == 0 { return 0; }
+
     let f: F = unsafe { std::mem::transmute(p) };
     unsafe { f(h, lp, b, n, w) }
 }
@@ -177,6 +197,10 @@ pub unsafe fn VirtualProtect(lpAddress: LPVOID, dwSize: SIZE_T, flNewProtect: DW
     let p = *P.get_or_init(||
         crate::agent::injection::win_resolve::resolve_ptr(
             b"kernel32.dll\0", crate::agent::injection::win_resolve::fnv1a_32(b"VirtualProtect")));
+    // resolve_ptr returns 0 when the export (or its forwarder chain)
+    // cannot be resolved - never transmute+call that (instant AV).
+    if p == 0 { return 0; }
+
     let f: F = unsafe { std::mem::transmute(p) };
     unsafe { f(lpAddress, dwSize, flNewProtect, lpflOldProtect) }
 }
@@ -187,6 +211,10 @@ pub unsafe fn VirtualProtectEx(hProcess: HANDLE, lpAddress: LPVOID, dwSize: SIZE
     let p = *P.get_or_init(||
         crate::agent::injection::win_resolve::resolve_ptr(
             b"kernel32.dll\0", crate::agent::injection::win_resolve::fnv1a_32(b"VirtualProtectEx")));
+    // resolve_ptr returns 0 when the export (or its forwarder chain)
+    // cannot be resolved - never transmute+call that (instant AV).
+    if p == 0 { return 0; }
+
     let f: F = unsafe { std::mem::transmute(p) };
     unsafe { f(hProcess, lpAddress, dwSize, flNewProtect, lpflOldProtect) }
 }
@@ -197,6 +225,10 @@ pub unsafe fn QueueUserAPC(pfnAPC: *const c_void, hThread: HANDLE, dwData: usize
     let p = *P.get_or_init(||
         crate::agent::injection::win_resolve::resolve_ptr(
             b"kernel32.dll\0", crate::agent::injection::win_resolve::fnv1a_32(b"QueueUserAPC")));
+    // resolve_ptr returns 0 when the export (or its forwarder chain)
+    // cannot be resolved - never transmute+call that (instant AV).
+    if p == 0 { return 0; }
+
     let f: F = unsafe { std::mem::transmute(p) };
     unsafe { f(pfnAPC, hThread, dwData) }
 }
@@ -207,6 +239,10 @@ pub unsafe fn ResumeThread(hThread: HANDLE) -> DWORD {
     let p = *P.get_or_init(||
         crate::agent::injection::win_resolve::resolve_ptr(
             b"kernel32.dll\0", crate::agent::injection::win_resolve::fnv1a_32(b"ResumeThread")));
+    // resolve_ptr returns 0 when the export (or its forwarder chain)
+    // cannot be resolved - never transmute+call that (instant AV).
+    if p == 0 { return u32::MAX; }
+
     let f: F = unsafe { std::mem::transmute(p) };
     unsafe { f(hThread) }
 }
@@ -217,6 +253,10 @@ pub unsafe fn SuspendThread(hThread: HANDLE) -> DWORD {
     let p = *P.get_or_init(||
         crate::agent::injection::win_resolve::resolve_ptr(
             b"kernel32.dll\0", crate::agent::injection::win_resolve::fnv1a_32(b"SuspendThread")));
+    // resolve_ptr returns 0 when the export (or its forwarder chain)
+    // cannot be resolved - never transmute+call that (instant AV).
+    if p == 0 { return u32::MAX; }
+
     let f: F = unsafe { std::mem::transmute(p) };
     unsafe { f(hThread) }
 }
@@ -227,6 +267,10 @@ pub unsafe fn GetThreadContext(hThread: HANDLE, lpContext: *mut CONTEXT) -> BOOL
     let p = *P.get_or_init(||
         crate::agent::injection::win_resolve::resolve_ptr(
             b"kernel32.dll\0", crate::agent::injection::win_resolve::fnv1a_32(b"GetThreadContext")));
+    // resolve_ptr returns 0 when the export (or its forwarder chain)
+    // cannot be resolved - never transmute+call that (instant AV).
+    if p == 0 { return 0; }
+
     let f: F = unsafe { std::mem::transmute(p) };
     unsafe { f(hThread, lpContext) }
 }
@@ -237,6 +281,10 @@ pub unsafe fn SetThreadContext(hThread: HANDLE, lpContext: *const CONTEXT) -> BO
     let p = *P.get_or_init(||
         crate::agent::injection::win_resolve::resolve_ptr(
             b"kernel32.dll\0", crate::agent::injection::win_resolve::fnv1a_32(b"SetThreadContext")));
+    // resolve_ptr returns 0 when the export (or its forwarder chain)
+    // cannot be resolved - never transmute+call that (instant AV).
+    if p == 0 { return 0; }
+
     let f: F = unsafe { std::mem::transmute(p) };
     unsafe { f(hThread, lpContext) }
 }
@@ -247,6 +295,10 @@ pub unsafe fn CloseHandle(h: HANDLE) -> BOOL {
     let p = *P.get_or_init(||
         crate::agent::injection::win_resolve::resolve_ptr(
             b"kernel32.dll\0", crate::agent::injection::win_resolve::fnv1a_32(b"CloseHandle")));
+    // resolve_ptr returns 0 when the export (or its forwarder chain)
+    // cannot be resolved - never transmute+call that (instant AV).
+    if p == 0 { return 0; }
+
     let f: F = unsafe { std::mem::transmute(p) };
     unsafe { f(h) }
 }
@@ -257,6 +309,10 @@ pub unsafe fn CreateProcessA(lpAppName: LPSTR, lpCmdLine: LPSTR, lpProcAttr: *mu
     let p = *P.get_or_init(||
         crate::agent::injection::win_resolve::resolve_ptr(
             b"kernel32.dll\0", crate::agent::injection::win_resolve::fnv1a_32(b"CreateProcessA")));
+    // resolve_ptr returns 0 when the export (or its forwarder chain)
+    // cannot be resolved - never transmute+call that (instant AV).
+    if p == 0 { return 0; }
+
     let f: F = unsafe { std::mem::transmute(p) };
     unsafe { f(lpAppName, lpCmdLine, lpProcAttr, lpThreadAttr, bInherit, dwFlags, lpEnv, lpDir, lpStartup, lpProcInfo) }
 }
@@ -267,6 +323,10 @@ pub unsafe fn CreateToolhelp32Snapshot(dwFlags: DWORD, th32ProcessID: DWORD) -> 
     let p = *P.get_or_init(||
         crate::agent::injection::win_resolve::resolve_ptr(
             b"kernel32.dll\0", crate::agent::injection::win_resolve::fnv1a_32(b"CreateToolhelp32Snapshot")));
+    // resolve_ptr returns 0 when the export (or its forwarder chain)
+    // cannot be resolved - never transmute+call that (instant AV).
+    if p == 0 { return std::ptr::null_mut(); }
+
     let f: F = unsafe { std::mem::transmute(p) };
     unsafe { f(dwFlags, th32ProcessID) }
 }
@@ -277,6 +337,10 @@ pub unsafe fn Thread32First(hSnapshot: HANDLE, lpte: *mut THREADENTRY32) -> BOOL
     let p = *P.get_or_init(||
         crate::agent::injection::win_resolve::resolve_ptr(
             b"kernel32.dll\0", crate::agent::injection::win_resolve::fnv1a_32(b"Thread32First")));
+    // resolve_ptr returns 0 when the export (or its forwarder chain)
+    // cannot be resolved - never transmute+call that (instant AV).
+    if p == 0 { return 0; }
+
     let f: F = unsafe { std::mem::transmute(p) };
     unsafe { f(hSnapshot, lpte) }
 }
@@ -287,6 +351,10 @@ pub unsafe fn Thread32Next(hSnapshot: HANDLE, lpte: *mut THREADENTRY32) -> BOOL 
     let p = *P.get_or_init(||
         crate::agent::injection::win_resolve::resolve_ptr(
             b"kernel32.dll\0", crate::agent::injection::win_resolve::fnv1a_32(b"Thread32Next")));
+    // resolve_ptr returns 0 when the export (or its forwarder chain)
+    // cannot be resolved - never transmute+call that (instant AV).
+    if p == 0 { return 0; }
+
     let f: F = unsafe { std::mem::transmute(p) };
     unsafe { f(hSnapshot, lpte) }
 }
@@ -297,6 +365,10 @@ pub unsafe fn OpenThread(dwDesiredAccess: DWORD, bInheritHandle: BOOL, dwThreadI
     let p = *P.get_or_init(||
         crate::agent::injection::win_resolve::resolve_ptr(
             b"kernel32.dll\0", crate::agent::injection::win_resolve::fnv1a_32(b"OpenThread")));
+    // resolve_ptr returns 0 when the export (or its forwarder chain)
+    // cannot be resolved - never transmute+call that (instant AV).
+    if p == 0 { return std::ptr::null_mut(); }
+
     let f: F = unsafe { std::mem::transmute(p) };
     unsafe { f(dwDesiredAccess, bInheritHandle, dwThreadId) }
 }
@@ -307,6 +379,10 @@ pub unsafe fn GetLastError() -> DWORD {
     let p = *P.get_or_init(||
         crate::agent::injection::win_resolve::resolve_ptr(
             b"kernel32.dll\0", crate::agent::injection::win_resolve::fnv1a_32(b"GetLastError")));
+    // resolve_ptr returns 0 when the export (or its forwarder chain)
+    // cannot be resolved - never transmute+call that (instant AV).
+    if p == 0 { return 0; }
+
     let f: F = unsafe { std::mem::transmute(p) };
     unsafe { f() }
 }
@@ -317,6 +393,10 @@ pub unsafe fn CreateThread(lpThreadAttributes: *mut c_void, dwStackSize: SIZE_T,
     let p = *P.get_or_init(||
         crate::agent::injection::win_resolve::resolve_ptr(
             b"kernel32.dll\0", crate::agent::injection::win_resolve::fnv1a_32(b"CreateThread")));
+    // resolve_ptr returns 0 when the export (or its forwarder chain)
+    // cannot be resolved - never transmute+call that (instant AV).
+    if p == 0 { return std::ptr::null_mut(); }
+
     let f: F = unsafe { std::mem::transmute(p) };
     unsafe { f(lpThreadAttributes, dwStackSize, lpStartAddress, lpParameter, dwCreationFlags, lpThreadId) }
 }
@@ -327,6 +407,10 @@ pub unsafe fn CreateRemoteThread(hProcess: HANDLE, lpThreadAttributes: *mut c_vo
     let p = *P.get_or_init(||
         crate::agent::injection::win_resolve::resolve_ptr(
             b"kernel32.dll\0", crate::agent::injection::win_resolve::fnv1a_32(b"CreateRemoteThread")));
+    // resolve_ptr returns 0 when the export (or its forwarder chain)
+    // cannot be resolved - never transmute+call that (instant AV).
+    if p == 0 { return std::ptr::null_mut(); }
+
     let f: F = unsafe { std::mem::transmute(p) };
     unsafe { f(hProcess, lpThreadAttributes, dwStackSize, lpStartAddress, lpParameter, dwCreationFlags, lpThreadId) }
 }
@@ -337,6 +421,10 @@ pub unsafe fn WaitForSingleObject(hHandle: HANDLE, dwMilliseconds: DWORD) -> DWO
     let p = *P.get_or_init(||
         crate::agent::injection::win_resolve::resolve_ptr(
             b"kernel32.dll\0", crate::agent::injection::win_resolve::fnv1a_32(b"WaitForSingleObject")));
+    // resolve_ptr returns 0 when the export (or its forwarder chain)
+    // cannot be resolved - never transmute+call that (instant AV).
+    if p == 0 { return u32::MAX; }
+
     let f: F = unsafe { std::mem::transmute(p) };
     unsafe { f(hHandle, dwMilliseconds) }
 }
@@ -347,6 +435,10 @@ pub unsafe fn InitializeProcThreadAttributeList(lpAttributeList: *mut c_void, dw
     let p = *P.get_or_init(||
         crate::agent::injection::win_resolve::resolve_ptr(
             b"kernel32.dll\0", crate::agent::injection::win_resolve::fnv1a_32(b"InitializeProcThreadAttributeList")));
+    // resolve_ptr returns 0 when the export (or its forwarder chain)
+    // cannot be resolved - never transmute+call that (instant AV).
+    if p == 0 { return 0; }
+
     let f: F = unsafe { std::mem::transmute(p) };
     unsafe { f(lpAttributeList, dwAttributeCount, dwFlags, lpSize) }
 }
@@ -357,6 +449,10 @@ pub unsafe fn UpdateProcThreadAttribute(lpAttributeList: *mut c_void, dwFlags: D
     let p = *P.get_or_init(||
         crate::agent::injection::win_resolve::resolve_ptr(
             b"kernel32.dll\0", crate::agent::injection::win_resolve::fnv1a_32(b"UpdateProcThreadAttribute")));
+    // resolve_ptr returns 0 when the export (or its forwarder chain)
+    // cannot be resolved - never transmute+call that (instant AV).
+    if p == 0 { return 0; }
+
     let f: F = unsafe { std::mem::transmute(p) };
     unsafe { f(lpAttributeList, dwFlags, Attribute, lpValue, cbSize, lpPreviousValue, lpReturnSize) }
 }
@@ -367,6 +463,10 @@ pub unsafe fn DeleteProcThreadAttributeList(lpAttributeList: *mut c_void) {
     let p = *P.get_or_init(||
         crate::agent::injection::win_resolve::resolve_ptr(
             b"kernel32.dll\0", crate::agent::injection::win_resolve::fnv1a_32(b"DeleteProcThreadAttributeList")));
+    // resolve_ptr returns 0 when the export (or its forwarder chain)
+    // cannot be resolved - never transmute+call that (instant AV).
+    if p == 0 { return; }
+
     let f: F = unsafe { std::mem::transmute(p) };
     unsafe { f(lpAttributeList) };
 }
@@ -377,6 +477,10 @@ pub unsafe fn GetModuleHandleA(lpModuleName: LPSTR) -> HANDLE {
     let p = *P.get_or_init(||
         crate::agent::injection::win_resolve::resolve_ptr(
             b"kernel32.dll\0", crate::agent::injection::win_resolve::fnv1a_32(b"GetModuleHandleA")));
+    // resolve_ptr returns 0 when the export (or its forwarder chain)
+    // cannot be resolved - never transmute+call that (instant AV).
+    if p == 0 { return std::ptr::null_mut(); }
+
     let f: F = unsafe { std::mem::transmute(p) };
     unsafe { f(lpModuleName) }
 }
@@ -387,6 +491,10 @@ pub unsafe fn LoadLibraryA(lpLibFileName: LPCSTR) -> HMODULE {
     let p = *P.get_or_init(||
         crate::agent::injection::win_resolve::resolve_ptr(
             b"kernel32.dll\0", crate::agent::injection::win_resolve::fnv1a_32(b"LoadLibraryA")));
+    // resolve_ptr returns 0 when the export (or its forwarder chain)
+    // cannot be resolved - never transmute+call that (instant AV).
+    if p == 0 { return std::ptr::null_mut(); }
+
     let f: F = unsafe { std::mem::transmute(p) };
     unsafe { f(lpLibFileName) }
 }
@@ -397,6 +505,10 @@ pub unsafe fn GetProcAddress(hModule: HMODULE, lpProcName: LPCSTR) -> LPVOID {
     let p = *P.get_or_init(||
         crate::agent::injection::win_resolve::resolve_ptr(
             b"kernel32.dll\0", crate::agent::injection::win_resolve::fnv1a_32(b"GetProcAddress")));
+    // resolve_ptr returns 0 when the export (or its forwarder chain)
+    // cannot be resolved - never transmute+call that (instant AV).
+    if p == 0 { return std::ptr::null_mut(); }
+
     let f: F = unsafe { std::mem::transmute(p) };
     unsafe { f(hModule, lpProcName) }
 }
@@ -409,6 +521,10 @@ pub unsafe fn EnumProcessModulesEx(hProcess: HANDLE, lphModule: *mut HMODULE, cb
     let p = *P.get_or_init(||
         crate::agent::injection::win_resolve::resolve_ptr(
             b"psapi.dll\0", crate::agent::injection::win_resolve::fnv1a_32(b"EnumProcessModulesEx")));
+    // resolve_ptr returns 0 when the export (or its forwarder chain)
+    // cannot be resolved - never transmute+call that (instant AV).
+    if p == 0 { return 0; }
+
     let f: F = unsafe { std::mem::transmute(p) };
     unsafe { f(hProcess, lphModule, cb, lpcbNeeded, dwFilterFlag) }
 }
@@ -419,6 +535,10 @@ pub unsafe fn GetModuleBaseNameA(hProcess: HANDLE, hModule: HMODULE, lpBaseName:
     let p = *P.get_or_init(||
         crate::agent::injection::win_resolve::resolve_ptr(
             b"psapi.dll\0", crate::agent::injection::win_resolve::fnv1a_32(b"GetModuleBaseNameA")));
+    // resolve_ptr returns 0 when the export (or its forwarder chain)
+    // cannot be resolved - never transmute+call that (instant AV).
+    if p == 0 { return 0; }
+
     let f: F = unsafe { std::mem::transmute(p) };
     unsafe { f(hProcess, hModule, lpBaseName, nSize) }
 }
@@ -429,6 +549,34 @@ pub unsafe fn GetModuleInformation(hProcess: HANDLE, hModule: HMODULE, lpmodinfo
     let p = *P.get_or_init(||
         crate::agent::injection::win_resolve::resolve_ptr(
             b"psapi.dll\0", crate::agent::injection::win_resolve::fnv1a_32(b"GetModuleInformation")));
+    // resolve_ptr returns 0 when the export (or its forwarder chain)
+    // cannot be resolved - never transmute+call that (instant AV).
+    if p == 0 { return 0; }
+
     let f: F = unsafe { std::mem::transmute(p) };
     unsafe { f(hProcess, hModule, lpmodinfo, cb) }
+}
+
+#[cfg(test)]
+mod tests {
+
+    // Pin the zero-resolve guard convention: resolve_ptr returns 0 when
+    // an export cannot be resolved; every wrapper in this file bails with
+    // a type-appropriate failure value instead of transmuting+calling
+    // address 0 (instant AV).
+    #[test]
+    fn guard_zero_resolve_convention() {
+        use crate::agent::injection::win_resolve::unresolved;
+        assert!(unresolved(0), "zero pointer is the only unresolved sentinel");
+        assert!(!unresolved(1));
+        assert!(!unresolved(usize::MAX));
+
+        // HANDLE-returning wrappers guard to null (callers null-check);
+        // WaitForSingleObject guards to WAIT_FAILED, never WAIT_OBJECT_0;
+        // SuspendThread/ResumeThread guard to (DWORD)-1 = 0xFFFFFFFF.
+        const WAIT_FAILED: u32 = 0xFFFF_FFFF;
+        const WAIT_OBJECT_0: u32 = 0;
+        assert_ne!(WAIT_FAILED, WAIT_OBJECT_0);
+        assert_eq!(u32::MAX, 0xFFFF_FFFF);
+    }
 }

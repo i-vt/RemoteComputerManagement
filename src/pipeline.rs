@@ -6,18 +6,18 @@
 // A pipeline is a comma-separated list of stages. The FIRST stage is the
 // source selector and decides which artifact feeds the pipeline:
 //
-//   pe | exe  -> build the agent EXE (client)
-//   dll      -> build the agent DLL (client_dll)
-//   pic      -> compile PIC C (--pic-src or templates/pic_template.c);
-//               no Rust agent build at all
+// pe | exe -> build the agent EXE (client)
+// dll -> build the agent DLL (client_dll)
+// pic -> compile PIC C (--pic-src or templates/pic_template.c);
+// no Rust agent build at all
 //
 // Every later stage transforms the artifact:
 //
-//   donut           -> PE -> donut shellcode (needs the donut generator)
-//   srdi            -> DLL -> sRDI reflective shellcode (rcm::shellcode)
-//   pe_to_shellcode -> PE -> OEP reflective shellcode (rcm::shellcode)
-//   sign            -> Authenticode-sign the PE in place (osslsigncode)
-//   b64             -> base64-encode the current bytes
+// donut -> PE -> donut shellcode (needs the donut generator)
+// srdi -> DLL -> sRDI reflective shellcode (rcm::shellcode)
+// pe_to_shellcode -> PE -> OEP reflective shellcode (rcm::shellcode)
+// sign -> Authenticode-sign the PE in place (osslsigncode)
+// b64 -> base64-encode the current bytes
 //
 // The default pipeline for `--format bin` is "pe,donut" (Windows only in
 // v1 - the builder rejects other platforms with a clear error).
@@ -58,11 +58,11 @@ pub fn parse_pipeline(spec: &str) -> Result<Vec<String>, String> {
 }
 
 /// Validate stage ordering / applicability:
-///   - the first stage must be a source stage (pe|exe|dll|pic),
-///   - source stages may not appear later,
-///   - donut/srdi/pe_to_shellcode/sign need a PE artifact, i.e. they must
-///     come after a pe/exe/dll source (not pic) and before any
-///     bin-producing stage.
+/// - the first stage must be a source stage (pe|exe|dll|pic),
+/// - source stages may not appear later,
+/// - donut/srdi/pe_to_shellcode/sign need a PE artifact, i.e. they must
+/// come after a pe/exe/dll source (not pic) and before any
+/// bin-producing stage.
 pub fn validate_pipeline_order(stages: &[String]) -> Result<(), String> {
     if stages.is_empty() {
         return Err("pipeline must contain at least one stage".into());

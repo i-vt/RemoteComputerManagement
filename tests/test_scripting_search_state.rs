@@ -301,6 +301,7 @@ fn loader_exec_script_can_call_rhai_builtins() {
 // ─────────────────────────────────────────────────────────────────────────────
 
 #[test]
+#[cfg(feature = "dep-cred-native")]
 fn credential_ssh_keys_finds_rsa_key() {
     let dir = TempDir::new().unwrap();
     let ssh = dir.path().join(".ssh");
@@ -318,6 +319,7 @@ fn credential_ssh_keys_finds_rsa_key() {
 }
 
 #[test]
+#[cfg(feature = "dep-cred-native")]
 fn credential_ssh_keys_no_keys_returns_empty_array() {
     let dir = TempDir::new().unwrap();
     std::fs::write(dir.path().join("known_hosts"), "github.com ...").unwrap();
@@ -327,6 +329,7 @@ fn credential_ssh_keys_no_keys_returns_empty_array() {
 }
 
 #[test]
+#[cfg(feature = "dep-cred-native")]
 fn credential_sweep_correct_structure() {
     // Override HOME to a TempDir so the sweep runs on our controlled structure.
     let dir = TempDir::new().unwrap();

@@ -2,8 +2,8 @@
 //
 // Windows Service wrapper. Registers as a service with the SCM and runs
 // the agent in the service context. Install with:
-//   sc create RCMAgent binPath= "C:\path\to\service.exe"
-//   sc start RCMAgent
+// sc create RCMAgent binPath= "C:\path\to\service.exe"
+// sc start RCMAgent
 
 #[cfg(target_os = "windows")]
 mod win_service {
@@ -96,7 +96,20 @@ mod win_service {
             }
         };
         rt.block_on(async {
-            let _ = rcm::agent::run().await;
+            // --debug builds: services have no console, so the debug trail
+            // lives at <data_dir>/logs/agent-debug.log (see client.rs).
+            if rcm::agent::config::try_load().map(|c| c.debug).unwrap_or(false) {
+                rcm::agent::init_debug_logging();
+            }
+            let result = rcm::agent::run().await;
+            // Error sink: memory ring always, log file only when the
+            // errorsink dep is active.
+            if let Err(ref e) = result {
+                rcm::logging::log_error_event(
+                    "agent-core",
+                    &format!("{}: {}", strcrypt::aes_str!("agent exited with error"), e),
+                );
+            }
         });
     }
 
@@ -130,5 +143,15 @@ use rcm::strcrypt_rt;
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     eprintln!("{}", strcrypt::aes_str!("[!] Service mode is Windows-only, running as normal agent"));
-    rcm::agent::run().await
+    if rcm::agent::config::try_load().map(|c| c.debug).unwrap_or(false) {
+        rcm::agent::init_debug_logging();
+    }
+    let result = rcm::agent::run().await;
+    if let Err(ref e) = result {
+        rcm::logging::log_error_event(
+            "agent-core",
+            &format!("{}: {}", strcrypt::aes_str!("agent exited with error"), e),
+        );
+    }
+    result
 }

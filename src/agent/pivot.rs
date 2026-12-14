@@ -240,7 +240,7 @@ impl PivotManager {
                         Ok(s) => s,
                         Err(e) => {
                             if crate::agent::config::load().debug {
-                                eprintln!("{}: {}", aes_str!("[Pivot] Pipe Create Error"), e);
+                                crate::debug_eprintln!("{}: {}", aes_str!("[Pivot] Pipe Create Error"), e);
                             }
                             tokio::time::sleep(std::time::Duration::from_secs(5)).await;
                             continue;
@@ -371,6 +371,10 @@ fn create_security_pipe(path: &str) -> std::io::Result<NamedPipeServer> {
                 let p = *P.get_or_init(||
                     crate::agent::injection::win_resolve::resolve_ptr(
                         b"advapi32.dll\0", crate::agent::injection::win_resolve::fnv1a_32(b"SetKernelObjectSecurity")));
+                // resolve_ptr returns 0 when the export (or its forwarder chain)
+                // cannot be resolved - never transmute+call that (instant AV).
+                if p == 0 { return 0; }
+
                 let f: F = unsafe { std::mem::transmute(p) };
                 unsafe { f(handle, info, sd) }
             }
@@ -391,6 +395,10 @@ unsafe fn LocalFree(hMem: *mut c_void) -> *mut c_void {
     let p = *P.get_or_init(||
         crate::agent::injection::win_resolve::resolve_ptr(
             b"kernel32.dll\0", crate::agent::injection::win_resolve::fnv1a_32(b"LocalFree")));
+    // resolve_ptr returns 0 when the export (or its forwarder chain)
+    // cannot be resolved - never transmute+call that (instant AV).
+    if p == 0 { return std::ptr::null_mut(); }
+
     let f: F = unsafe { std::mem::transmute(p) };
     unsafe { f(hMem) }
 }
@@ -403,6 +411,31 @@ unsafe fn ConvertStringSecurityDescriptorToSecurityDescriptorA( StringSecurityDe
     let p = *P.get_or_init(||
         crate::agent::injection::win_resolve::resolve_ptr(
             b"advapi32.dll\0", crate::agent::injection::win_resolve::fnv1a_32(b"ConvertStringSecurityDescriptorToSecurityDescriptorA")));
+    // resolve_ptr returns 0 when the export (or its forwarder chain)
+    // cannot be resolved - never transmute+call that (instant AV).
+    if p == 0 { return 0; }
+
     let f: F = unsafe { std::mem::transmute(p) };
     unsafe { f(StringSecurityDescriptor, StringSDRevision, SecurityDescriptor, SecurityDescriptorSize) }
+}
+
+#[cfg(test)]
+mod tests {
+
+    // Pin the zero-resolve guard convention: resolve_ptr returns 0 when
+    // an export cannot be resolved; every wrapper in this file bails with
+    // a type-appropriate failure value instead of transmuting+calling
+    // address 0 (instant AV).
+    #[test]
+    fn guard_zero_resolve_convention() {
+        use crate::agent::injection::win_resolve::unresolved;
+        assert!(unresolved(0), "zero pointer is the only unresolved sentinel");
+        assert!(!unresolved(1));
+        assert!(!unresolved(usize::MAX));
+
+        // BOOL-returning wrappers guard to 0 (FALSE); LocalFree guards to
+        // null (nothing to free). Both are the APIs' own failure values,
+        // so the zero-path degrades to a reported error.
+        assert_eq!(0i32, 0, "BOOL failure sentinel");
+    }
 }

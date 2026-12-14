@@ -20,7 +20,7 @@ async fn send_tunnel_token(stream: &mut TcpStream, token: &str) {
     use tokio::io::AsyncWriteExt;
     if let Err(e) = stream.write_all(token.as_bytes()).await {
         if crate::agent::config::load().debug {
-            eprintln!("{} {}", aes_str!("[tunnel] token write failed:"), e);
+            crate::debug_eprintln!("{} {}", aes_str!("[tunnel] token write failed:"), e);
         }
     }
 }
@@ -142,7 +142,7 @@ pub async fn handle_proxy_start(ctx: &HandlerContext, cmd: &str, _req_id: u64) -
             }
             Err(e) => {
                 if crate::agent::config::load().debug {
-                    eprintln!("{} {}: {}", aes_str!("[Proxy] Failed to connect tunnel to"), addr, e);
+                    crate::debug_eprintln!("{} {}: {}", aes_str!("[Proxy] Failed to connect tunnel to"), addr, e);
                 }
             }
         }
@@ -222,7 +222,7 @@ pub(crate) async fn handle_rportfwd_start(ctx: &HandlerContext, cmd: &str) -> Di
             Ok(s) => s,
             Err(e) => {
                 if crate::agent::config::load().debug {
-                    eprintln!("{} {}: {}", aes_str!("[rportfwd] Failed to connect tunnel to"), addr, e);
+                    crate::debug_eprintln!("{} {}: {}", aes_str!("[rportfwd] Failed to connect tunnel to"), addr, e);
                 }
                 return;
             }
@@ -241,15 +241,32 @@ pub(crate) async fn handle_rportfwd_start(ctx: &HandlerContext, cmd: &str) -> Di
             async move {
                 if let Ok(yamux_stream) = result {
                     let target_addr = format!("{}:{}", host, port);
+                    if crate::agent::config::load().debug {
+                        crate::debug_eprintln!("{} {}", aes_str!("[rportfwd] yamux stream -> dialing"), target_addr);
+                    }
                     if let Ok(target_sock) = TcpStream::connect(&target_addr).await {
+                        if crate::agent::config::load().debug {
+                            crate::debug_eprintln!("{} {}", aes_str!("[rportfwd] connected"), target_addr);
+                        }
                         let (mut ri, mut wi) = tokio::io::split(
                             FuturesAsyncReadCompatExt::compat(yamux_stream),
                         );
                         let (mut ro, mut wo) = tokio::io::split(target_sock);
-                        let _ = tokio::try_join!(
-                            tokio::io::copy(&mut ri, &mut wo),
-                            tokio::io::copy(&mut ro, &mut wi)
-                        );
+                        let up = tokio::io::copy(&mut ri, &mut wo);
+                        let dn = tokio::io::copy(&mut ro, &mut wi);
+                        let res = tokio::try_join!(up, dn);
+                        if crate::agent::config::load().debug {
+                            match res {
+                                Ok((u, d)) => crate::debug_eprintln!(
+                                    "{} {} (up={}B dn={}B)",
+                                    aes_str!("[rportfwd] stream closed"), target_addr, u, d),
+                                Err(e) => crate::debug_eprintln!(
+                                    "{} {}: {}",
+                                    aes_str!("[rportfwd] stream error"), target_addr, e),
+                            }
+                        }
+                    } else if crate::agent::config::load().debug {
+                        crate::debug_eprintln!("{} {}", aes_str!("[rportfwd] target connect FAILED"), target_addr);
                     }
                 }
             }

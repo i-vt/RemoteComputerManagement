@@ -15,9 +15,11 @@
 #   PRESENT: kernel32.dll in the DLL list plus a plausible number of
 #           imported functions (proves the PE is not broken)
 #
-# IMPORT_STRICT=0 (default): a denylisted import still present is a loud
-#   skip while the migration is landing; IMPORT_STRICT=1 makes it a hard
-#   failure. PE-parse and sane-surface assertions are always hard.
+# IMPORT_STRICT=1 (default): a denylisted import still present is a hard
+#   failure — the runtime-hash migration (win_resolve) has landed and the
+#   import table must stay clean. Set IMPORT_STRICT=0 only when bisecting
+#   an import-surface regression. PE-parse and sane-surface assertions are
+#   always hard.
 #
 # objdump source: the test-runner apk line installs mingw-w64-binutils
 # (x86_64-w64-mingw32-objdump); the script falls back to objdump /
@@ -32,7 +34,7 @@ source "$(dirname "$0")/lib.sh"
 # test_17 class note: serialized gate, upstream suite backlog).
 BUILD_TIMEOUT="${BUILD_TIMEOUT:-900}"
 DRAIN_TIMEOUT="${DRAIN_TIMEOUT:-1800}"
-IMPORT_STRICT="${IMPORT_STRICT:-0}"
+IMPORT_STRICT="${IMPORT_STRICT:-1}"
 
 IMPORT_DENYLIST="VirtualAllocEx WriteProcessMemory CreateRemoteThread OpenProcess CreateServiceA CreateServiceW RegSetValueExA RegSetValueExW WinExec"
 

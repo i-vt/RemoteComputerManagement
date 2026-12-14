@@ -1,14 +1,14 @@
 // tests/test_rcm_meta.rs
 //
 // Regression tests for the RCM review findings:
-//   FIX 1 - meta cache must survive until a chunked transfer finalizes
-//           (peek per chunk, take on finalize), so recursive multi-chunk
-//           downloads land at the ANNOUNCED absolute path with the
-//           announced metadata (findings #1/#2).
-//   FIX 2 - fingerprint upsert is a KEY-LEVEL merge (osversion added to the
-//           seeded tuple; conflicts keep the existing value per key).
-//   FIX 4 - chunk_idx == 0 is a fresh restart: stale .part/.part.state are
-//           discarded instead of permanently blocking the transfer.
+// FIX 1 - meta cache must survive until a chunked transfer finalizes
+// (peek per chunk, take on finalize), so recursive multi-chunk
+// downloads land at the ANNOUNCED absolute path with the
+// announced metadata (findings #1/#2).
+// FIX 2 - fingerprint upsert is a KEY-LEVEL merge (osversion added to the
+// seeded tuple; conflicts keep the existing value per key).
+// FIX 4 - chunk_idx == 0 is a fresh restart: stale .part/.part.state are
+// discarded instead of permanently blocking the transfer.
 //
 // All packages live in a hermetic `tempfile::TempDir`.
 
@@ -39,7 +39,7 @@ fn session_style_chunk(
         .peek_file_meta(batch_ts, rel)
         .unwrap_or_else(|| (rel.to_string(), CollectedMeta::default()));
     let fin = p
-        .store_collected_chunk(&abs, idx, total, bytes, batch_ts, &meta)
+        .store_collected_chunk(&abs, idx, total, bytes, batch_ts, &meta, None)
         .unwrap_or_else(|e| panic!("chunk {}/{} failed: {}", idx, total, e));
     if fin {
         let _ = p.take_file_meta(batch_ts, rel);
@@ -184,7 +184,7 @@ fn fingerprint_conflict_keeps_existing_value_and_names_key() {
     assert!(!doc.contains("OTHER-PC"));
     assert!(doc.contains("<osversion>6.1.7601</osversion>"), "new key merged");
 
-    // The discrepancy WARN names the key (REQ-7.6.3).
+    // The discrepancy WARN names the key .
     let date = chrono::Utc::now().format("%Y-%m-%d").to_string();
     let body = std::fs::read_to_string(
         p.root()
@@ -211,17 +211,17 @@ fn chunk_zero_restarts_stale_part_transfer() {
     let rel = "data/blob.bin";
 
     // Start a 3-chunk transfer and abandon it after chunk 0.
-    assert!(!p.store_collected_chunk(rel, 0, 3, b"OLD", "t-r", &meta).unwrap());
+    assert!(!p.store_collected_chunk(rel, 0, 3, b"OLD", "t-r", &meta, None).unwrap());
     let part = p.root().join("downloads/data/blob.bin.part");
     let state = p.root().join("downloads/data/blob.bin.part.state");
     assert!(part.exists() && state.exists());
 
     // Restart at chunk 0: stale .part/.part.state are discarded, NOT an
     // error, and the new transfer completes with correct content.
-    assert!(!p.store_collected_chunk(rel, 0, 3, b"AAA", "t-r", &meta).unwrap());
+    assert!(!p.store_collected_chunk(rel, 0, 3, b"AAA", "t-r", &meta, None).unwrap());
     assert_eq!(std::fs::read(&part).unwrap(), b"AAA");
-    assert!(!p.store_collected_chunk(rel, 1, 3, b"BBB", "t-r", &meta).unwrap());
-    assert!(p.store_collected_chunk(rel, 2, 3, b"CCC", "t-r", &meta).unwrap());
+    assert!(!p.store_collected_chunk(rel, 1, 3, b"BBB", "t-r", &meta, None).unwrap());
+    assert!(p.store_collected_chunk(rel, 2, 3, b"CCC", "t-r", &meta, None).unwrap());
 
     assert_eq!(
         std::fs::read(p.root().join("downloads/data/blob.bin")).unwrap(),
@@ -231,6 +231,6 @@ fn chunk_zero_restarts_stale_part_transfer() {
     assert!(!state.exists(), "orphan .part.state left behind");
 
     // Strict in-order for idx > 0 is unchanged.
-    assert!(!p.store_collected_chunk(rel, 0, 3, b"111", "t-r2", &meta).unwrap());
-    assert!(p.store_collected_chunk(rel, 2, 3, b"333", "t-r2", &meta).is_err());
+    assert!(!p.store_collected_chunk(rel, 0, 3, b"111", "t-r2", &meta, None).unwrap());
+    assert!(p.store_collected_chunk(rel, 2, 3, b"333", "t-r2", &meta, None).is_err());
 }

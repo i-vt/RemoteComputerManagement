@@ -18,8 +18,14 @@ where
     let mut methods = vec![0u8; n_methods];
     stream.read_exact(&mut methods).await?;
 
-    // Respond: OK (No Auth)
-    stream.write_all(&[0x05, 0x00]).await?;
+    // Respond per RFC 1928: accept no-auth (0x00) only if the client offered
+    // it; otherwise reply 0xFF (no acceptable methods) and stop.
+    if methods.contains(&0x00) {
+        stream.write_all(&[0x05, 0x00]).await?;
+    } else {
+        stream.write_all(&[0x05, 0xFF]).await?;
+        return Err(aes_str!("Client offered no acceptable auth methods").into());
+    }
 
     // 2. Request
     let mut req_header = [0u8; 4];
@@ -63,8 +69,12 @@ where
     let target_addr = format!("{}:{}", addr_str, port);
 
     // 3. Connect to Target
+    // diagnosis: log every dial result (success or failure) so a SOCKS
+    // "ECONNREFUSED" report can be traced to what the agent actually tried.
+    eprintln!("[rcm-socks] CONNECT {}:{}", addr_str, port);
     match TcpStream::connect(&target_addr).await {
         Ok(target_socket) => {
+            eprintln!("[rcm-socks] CONNECT OK {}:{}", addr_str, port);
             // Send Success (0x00)
             stream.write_all(&[0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0]).await?;
 
@@ -78,6 +88,7 @@ where
             );
         }
         Err(e) => {
+            eprintln!("[rcm-socks] CONNECT FAIL {}:{} -> {}", addr_str, port, e);
             // Send Host Unreachable (0x04)
             let _ = stream.write_all(&[0x05, 0x04, 0x00, 0x01, 0, 0, 0, 0, 0, 0]).await;
             return Err(Box::new(e));

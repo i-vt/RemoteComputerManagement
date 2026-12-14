@@ -42,7 +42,11 @@ services:
       - ./extensions:/app/extensions
       - ./dist:/app/dist
       - ./panel:/app/panel
-      - ./c2_audit.db:/app/c2_audit.db
+      # NOTE: do NOT bind-mount c2_audit.db as a single file - SQLite keeps
+      # its -wal/-shm siblings next to the opened path, which would live
+      # inside the container; host-side writes would accumulate in an
+      # invisible -wal file and the server would read stale data. The DB
+      # lives under ./data (mounted above) via RCM_DB_PATH instead.
       # Deployment config (host-owned; survives container recreation)
       - ./config.docker.toml:/app/config.toml:ro
 
@@ -55,6 +59,9 @@ services:
 
     environment:
       - RUST_LOG=info
+      # Server + builder must agree on the DB path; ./data is a directory
+      # mount so the WAL/SHM siblings persist on the host too.
+      - RCM_DB_PATH=/app/data/c2_audit.db
       - CARGO_HOME=/usr/local/cargo
       - RUSTUP_HOME=/usr/local/rustup
 

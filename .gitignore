@@ -30,3 +30,4 @@ summary.txt
 *.swp
 Dockerfile.bak*
 logs/
+target-size/

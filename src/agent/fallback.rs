@@ -4,10 +4,10 @@
 // the configured strategy, tracks failures, and handles dead-endpoint
 // rotation. Supports four strategies:
 //
-//   Priority - always try lowest-priority first, fall to next on failure
-//   RoundRobin - cycle through in order
-//   Random - weighted random selection
-//   Failover - use first until dead, then permanently switch to next
+// Priority - always try lowest-priority first, fall to next on failure
+// RoundRobin - cycle through in order
+// Random - weighted random selection
+// Failover - use first until dead, then permanently switch to next
 
 use std::time::Instant;
 use rand::Rng;
@@ -184,6 +184,33 @@ impl FallbackManager {
         if let Some(state) = self.states.get_mut(index) {
             state.record_success();
         }
+    }
+
+    /// Inject dynamically resolved endpoints (dead-drop backup-C2 resolver).
+    /// Endpoints already known by host:port are skipped; new ones are sorted
+    /// in by their priority (the resolver assigns 1000 so they are tried
+    /// after the embedded list). Returns how many were actually added.
+    pub fn inject_dynamic_endpoints(&mut self, eps: Vec<FallbackEndpoint>) -> usize {
+        let mut added = 0;
+        for ep in eps {
+            let known = self.states.iter()
+                .any(|s| s.endpoint.host == ep.host && s.endpoint.port == ep.port);
+            if known {
+                continue;
+            }
+            self.states.push(EndpointState {
+                endpoint: ep,
+                consecutive_failures: 0,
+                dead_since: None,
+                total_successes: 0,
+                total_failures: 0,
+            });
+            added += 1;
+        }
+        if added > 0 {
+            self.states.sort_by_key(|s| s.endpoint.priority);
+        }
+        added
     }
 
     /// Check if all endpoints are dead. If so, only reset those whose
@@ -388,6 +415,13 @@ mod tests {
             guard_hour_end: 0,
             guard_no_system: false,
             auto_pivot_port: None,
+            country: String::new(),
+            enroll_mode: String::new(),
+            dead_drop: None,
+            update_health_timeout_secs: 60,
+            // Server-built configs never carry a builder-baked decoy override.
+            sandbox_policy: None,
+            decoy_message: None,
         }
     }
 
@@ -592,5 +626,20 @@ mod tests {
         let c = cfg(vec![ep("only.example", 443, 0)], FallbackStrategy::Priority);
         let mut mgr = FallbackManager::from_config(&c);
         assert_eq!(mgr.next_endpoint(&c).unwrap().host, "only.example");
+    }
+
+    #[test]
+    fn dynamic_endpoints_injected_once_and_after_static() {
+        let c = cfg(vec![ep("static.example", 443, 0)], FallbackStrategy::Priority);
+        let mut mgr = FallbackManager::from_config(&c);
+        let dyn_ep = |h: &str| FallbackEndpoint {
+            host: h.into(), port: 443, transport: TransportProtocol::Tls,
+            profile: None, proxy: None, priority: 1000, weight: 1, max_failures: 2,
+        };
+        assert_eq!(mgr.inject_dynamic_endpoints(vec![dyn_ep("drop.example")]), 1);
+        // Duplicate injection is a no-op.
+        assert_eq!(mgr.inject_dynamic_endpoints(vec![dyn_ep("drop.example")]), 0);
+        // Static (priority 0) still wins over dynamic (priority 1000).
+        assert_eq!(mgr.next_endpoint(&c).unwrap().host, "static.example");
     }
 }

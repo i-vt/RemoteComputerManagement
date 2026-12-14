@@ -13,7 +13,7 @@ print_log("Using Key: " + key);
 
 // 2. Call Native Rust Function
 // This runs purely in memory on the client. It walks the directory tree,
-// reads every file, attempts AES-256-GCM decryption, and overwrites 
+// reads every file, attempts AES-256-GCM decryption, and overwrites
 // the file with the plaintext if successful.
 let result = internal_decrypt_recursive(target_dir, key);
 

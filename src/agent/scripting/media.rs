@@ -1,12 +1,16 @@
 // src/agent/scripting/media.rs
+//
+// dep-media gate: with the feature OFF nothing below the
+// stub layer is compiled - no screenshots/arboard/image code reaches the
+// skeleton binary - and `register` installs only DEP_MISSING stubs.
 use rhai::Engine;
-use std::{fs, io::Cursor, time::Duration};
-#[cfg(not(target_env = "musl"))]
-use screenshots::Screen;
-use image::ImageOutputFormat;
-#[cfg(not(target_env = "musl"))]
+#[cfg(feature = "dep-media")]
+use std::{fs, time::Duration};
+#[cfg(all(feature = "dep-media", not(target_env = "musl")))]
 use arboard::Clipboard;
+#[cfg(feature = "dep-media")]
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+#[cfg(feature = "dep-media")]
 use crate::utils;
 use crate::strcrypt_rt;
 use strcrypt::aes_str;
@@ -18,6 +22,7 @@ use strcrypt::aes_str;
 // a missing recorder is an honest error rather than a silent failure.
 
 /// Candidate recorder binaries per OS, in order of preference.
+#[cfg(feature = "dep-media")]
 pub fn recorder_candidates(os: &str) -> &'static [&'static str] {
     match os {
         "linux"   => &["arecord", "sox", "ffmpeg"],
@@ -28,11 +33,13 @@ pub fn recorder_candidates(os: &str) -> &'static [&'static str] {
 }
 
 /// First preferred recorder the `available` probe finds, if any.
+#[cfg(feature = "dep-media")]
 pub fn pick_recorder(os: &str, available: impl Fn(&str) -> bool) -> Option<&'static str> {
     recorder_candidates(os).iter().copied().find(|b| available(b))
 }
 
 /// True when `name` resolves to a file on PATH (PATHEXT-aware on Windows).
+#[cfg(feature = "dep-media")]
 fn binary_on_path(name: &str) -> bool {
     let path_var = std::env::var("PATH").unwrap_or_default();
     std::env::split_paths(&path_var).any(|dir| {
@@ -54,6 +61,7 @@ fn binary_on_path(name: &str) -> bool {
 }
 
 /// Recorder-specific capture command line producing WAV at `tmp`.
+#[cfg(feature = "dep-media")]
 pub fn record_command(recorder: &str, os: &str, secs: i64, tmp: &str) -> String {
     match recorder {
         "arecord" => format!("arecord -f cd -t wav -d {} {:?} 2>/dev/null", secs, tmp),
@@ -66,40 +74,72 @@ pub fn record_command(recorder: &str, os: &str, secs: i64, tmp: &str) -> String 
 }
 
 /// Randomized temp WAV path for one capture.
+#[cfg(feature = "dep-media")]
 pub fn mic_temp_path() -> std::path::PathBuf {
     std::env::temp_dir().join(format!("rcm_mic_{:08x}.wav", rand::random::<u32>()))
 }
 
+// ── dep-media gate ──────────────────────────────────────────────────────
+// Screenshot / clipboard / mic natives. Feature ON: the real impl below.
+// Feature OFF (skeleton): the same names registered as DEP_MISSING stubs
+// (dep id "mediapack"), so scripts fail at call time, never at load.
+
+/// Register the media group on `engine`: the real natives when the group
+/// is compiled in (feature `dep-media`), otherwise DEP_MISSING stubs.
+/// fix/real-gating: the real impl is cfg-gated OUT of skeleton builds, so
+/// runtime dep activation cannot conjure it back - a mediapack dep must
+/// provide script-layer implementations (dep_<id>_run) instead.
 pub fn register(engine: &mut Engine) {
+    // Screenshot is core recon, gated on nothing: the screenshots/image
+    // crates are unconditional dependencies (stream + HVNC capture link
+    // them), so the native is always available. The mediapack rhai dep can
+    // never provide it, which used to leave the panel screenshot feature
+    // permanently DEP_MISSING in skeleton builds.
+    register_screenshot(engine);
+    #[cfg(feature = "dep-media")]
+    if super::depstub::group_active(super::depstub::GROUP_MEDIA) {
+        return register_real(engine);
+    }
+    register_stub(engine);
+}
 
-    // ── Screenshot ────────────────────────────────────────────────────────────
-    // Returns a JSON array: [{monitor_index, width, height, b64}]
-
-#[cfg(not(target_env = "musl"))]
-    engine.register_fn(&aes_str!("internal_screenshot"), || -> String {
-        let screens  = Screen::all().unwrap_or_default();
-        let mut results = Vec::new();
-        for (i, screen) in screens.iter().enumerate() {
-            if let Ok(image) = screen.capture() {
-                let mut cursor = Cursor::new(Vec::new());
-                if image.write_to(&mut cursor, ImageOutputFormat::Png).is_ok() {
-                    let b64 = BASE64.encode(cursor.get_ref());
-                    results.push(serde_json::json!({
-                        aes_str!("monitor_index").as_str(): i,
-                        aes_str!("width").as_str():  screen.display_info.width,
-                        aes_str!("height").as_str(): screen.display_info.height,
-                        aes_str!("b64").as_str():    b64,
-                    }));
+/// Screenshot native (always compiled - screenshots/image are core deps).
+fn register_screenshot(engine: &mut Engine) {
+    #[cfg(not(target_env = "musl"))]
+    {
+        use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+        engine.register_fn(&aes_str!("internal_screenshot"), || -> String {
+            let screens  = screenshots::Screen::all().unwrap_or_default();
+            let mut results = Vec::new();
+            for (i, screen) in screens.iter().enumerate() {
+                if let Ok(image) = screen.capture() {
+                    let mut cursor = std::io::Cursor::new(Vec::new());
+                    if image.write_to(&mut cursor, image::ImageOutputFormat::Png).is_ok() {
+                        let b64 = BASE64.encode(cursor.get_ref());
+                        results.push(serde_json::json!({
+                            aes_str!("monitor_index").as_str(): i,
+                            aes_str!("width").as_str():  screen.display_info.width,
+                            aes_str!("height").as_str(): screen.display_info.height,
+                            aes_str!("b64").as_str():    b64,
+                        }));
+                    }
                 }
             }
-        }
-        serde_json::to_string(&results).unwrap_or("[]".into())
-    });
+            serde_json::to_string(&results).unwrap_or("[]".into())
+        });
+    }
     #[cfg(target_env = "musl")]
     engine.register_fn(&aes_str!("internal_screenshot"), || -> String {
-        // X11 capture is not available in fully-static musl builds.
         serde_json::to_string(&Vec::<serde_json::Value>::new()).unwrap_or("[]".into())
     });
+}
+
+/// The real media natives (screenshot / clipboard / mic). Only compiled
+/// with the dep-media feature .
+#[cfg(feature = "dep-media")]
+pub fn register_real(engine: &mut Engine) {
+
+    // Screenshot lives in register_screenshot() (ungated core native).
 
 
     // ── Clipboard ─────────────────────────────────────────────────────────────
@@ -189,7 +229,18 @@ pub fn register(engine: &mut Engine) {
     });
 }
 
-#[cfg(test)]
+/// Skeleton stubs: every gated name returns DEP_MISSING:mediapack.
+fn register_stub(engine: &mut Engine) {
+    let d = super::depstub::DEP_MEDIAPACK;
+    // internal_screenshot intentionally not stubbed: it is an ungated core
+    // native now (see register_screenshot).
+    super::depstub::register_dep_stub(engine, d, &aes_str!("internal_clipboard_get"));
+    super::depstub::register_dep_stub(engine, d, &aes_str!("internal_clipboard_set"));
+    super::depstub::register_dep_stub(engine, d, &aes_str!("internal_clipboard_clear"));
+    super::depstub::register_dep_stub(engine, d, &aes_str!("internal_mic_record"));
+}
+
+#[cfg(all(test, feature = "dep-media"))]
 mod tests {
     use super::*;
 

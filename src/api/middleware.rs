@@ -64,6 +64,12 @@ pub async fn auth(
         return Ok(next.run(request).await);
     }
 
+    // Wheelhouse: pre-staged public PyPI wheels served for offline agent
+    // installs (pip --find-links). Wheels carry no secrets.
+    if request.uri().path().starts_with("/wheelhouse/") {
+        return Ok(next.run(request).await);
+    }
+
     let header_key = headers
         .get("X-API-KEY")
         .and_then(|v| v.to_str().ok())

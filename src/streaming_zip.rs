@@ -3,16 +3,16 @@
 // Streaming ZIP writer using data descriptors and ZIP64 extensions.
 //
 // Design goals:
-//   • No temp file - output goes directly to any Write impl (channel, socket, file)
-//   • Constant RAM usage - only the current file's 64 KB copy buffer is live
-//   • ZIP64 throughout - handles files and archives of any size (tested to TB scale)
-//   • Files stored uncompressed (method = 0) - compression is optional and would
-//     require holding compressed output in RAM before writing the local header
+// • No temp file - output goes directly to any Write impl (channel, socket, file)
+// • Constant RAM usage - only the current file's 64 KB copy buffer is live
+// • ZIP64 throughout - handles files and archives of any size (tested to TB scale)
+// • Files stored uncompressed (method = 0) - compression is optional and would
+// require holding compressed output in RAM before writing the local header
 //
 // Wire format per file entry:
-//   local_file_header (30 fixed + filename_len + 20 ZIP64 extra)
-//   raw_file_data (any length)
-//   data_descriptor (24: sig(4) + crc32(4) + comp_size(8) + uncomp_size(8))
+// local_file_header (30 fixed + filename_len + 20 ZIP64 extra)
+// raw_file_data (any length)
+// data_descriptor (24: sig(4) + crc32(4) + comp_size(8) + uncomp_size(8))
 //
 // Followed by the central directory and end records (ZIP64 + standard EOCD).
 //
@@ -87,15 +87,33 @@ struct CdEntry {
     is_dir: bool,
 }
 
-/// Approximate Unix-epoch -> DOS date/time.
-/// Only used for metadata; transfer correctness does not depend on it.
+/// Unix-epoch seconds -> DOS (date, time) via the civil-from-days
+/// algorithm (Howard Hinnant). Dates outside 1980..=2107 clamp to the
+/// DOS representable range. Only used for metadata; transfer correctness
+/// does not depend on it.
 fn to_dos(unix_secs: u64) -> (u16, u16) {
     let s   = ((unix_secs        % 60) / 2) as u16;   // 2-second resolution
     let min = ((unix_secs /   60) % 60) as u16;
     let h   = ((unix_secs / 3600) % 24) as u16;
     let time = (h << 11) | (min << 5) | s;
-    // Fixed date 2024-01-01: (2024-1980=44)<<9 | 1<<5 | 1 = 22561
-    (time, 22561)
+
+    let days = (unix_secs / 86400) as i64;
+    let z = days + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = (z - era * 146097) as u64;                       // [0, 146096]
+    // Years within the era ([0, 399]) - Hinnant's yoe. doy must be
+    // computed against doe (days within the era), so mixing in era*400
+    // here underflows the doy subtraction for any date after year 400.
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + (era as u64) * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100 + yoe / 400); // [0, 365]
+    let mp = (5 * doy + 2) / 153;                              // [0, 11]
+    let d = doy - (153 * mp + 2) / 5 + 1;                      // [1, 31]
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };             // [1, 12]
+    let year = if m <= 2 { y + 1 } else { y };
+    let dos_year = year.clamp(1980, 2107) as u16;
+    let date = ((dos_year - 1980) << 9) | ((m as u16) << 5) | d as u16;
+    (time, date)
 }
 
 // ── Local entry writers ───────────────────────────────────────────────────────
@@ -116,7 +134,7 @@ where
 {
     let name_len: u16 = name.len() as u16;
     // ZIP64 extra field for local header:
-    //   tag (2) + data_size (2) + original_size (8) + compressed_size (8) = 20 bytes
+    // tag (2) + data_size (2) + original_size (8) + compressed_size (8) = 20 bytes
     // Sizes are zero here; actual values go in the data descriptor.
     const EXTRA_LEN: u16 = 20;
 
@@ -215,8 +233,16 @@ fn write_central_directory<W: Write>(
     for e in entries {
         let name_len: u16 = e.name.len() as u16;
         // Central directory ZIP64 extra field for files:
-        //   tag(2) + data_size(2) + orig_size(8) + comp_size(8) + local_hdr_offset(8) = 28 bytes
-        let extra_len: u16 = if e.is_dir { 0 } else { 28 };
+        // tag(2) + data_size(2) + orig_size(8) + comp_size(8) + local_hdr_offset(8) = 28 bytes
+        // Dirs carry sizes of 0 (not 0xFFFFFFFF), so the only ZIP64 field a dir
+        // can need is the local-header offset once it lands past 4 GiB -
+        // without this the dir entry would point at 0xFFFFFFFF and vanish.
+        let dir_needs_z64 = e.is_dir && e.offset > 0xFFFF_FFFE;
+        let extra_len: u16 = if e.is_dir {
+            if dir_needs_z64 { 12 } else { 0 }
+        } else {
+            28
+        };
 
         w32(out, CDH)?;
         w16(out, 0x031E)?;    // version made by: Unix host, ZIP spec 3.0
@@ -253,6 +279,12 @@ fn write_central_directory<W: Write>(
             w64(out, e.size)?;        // compressed size (= original for Stored)
             w64(out, e.offset)?;      // relative offset of local file header
             *pos += 28;
+        } else if dir_needs_z64 {
+            // ZIP64 extra with only the local-header offset (sizes are 0).
+            w16(out, 0x0001)?;
+            w16(out, 8)?;
+            w64(out, e.offset)?;
+            *pos += 12;
         }
     }
 
@@ -302,9 +334,9 @@ fn write_central_directory<W: Write>(
 /// `base` must be the parent of `root`; it determines how entries appear in
 /// the archive. For example:
 /// ```text
-///   base = downloads/
-///   root = downloads/20240101_session/
-///   -> archive contains 20240101_session/etc/passwd, etc.
+/// base = downloads/
+/// root = downloads/20240101_session/
+/// -> archive contains 20240101_session/etc/passwd, etc.
 /// ```
 ///
 /// The function uses an explicit stack traversal (no recursion), a 64 KB copy

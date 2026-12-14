@@ -1,0 +1,69 @@
+// Jenkinsfile.winfuncs - dedicated segmented Windows functional test pipeline.
+//
+// BLUF: checkout the repo, run tools/windows_functional_tests.sh with the
+// box/C2 coordinates taken from the CONTROLLER environment (Manage Jenkins
+// -> System -> Global properties -> Environment variables; Jenkins exposes
+// them to the pipeline via System.getenv, the same pattern the main
+// Jenkinsfile's optional "Windows Smoke" stage uses for WINDOWS_SMOKE_HOST),
+// then always clean up stray held-ssh deploy helpers and docker leftovers.
+// The stage never turns the whole build red by itself: catchError marks only
+// the stage, and the suite itself exits 0 ("SKIPPED") whenever a required
+// precondition is absent. Enable the stage by setting WIN_HOST (plus
+// WIN_USER / WIN_PASSWORD / API_KEY) on a controller that can reach both
+// the Windows test box and the test C2.
+//
+// Expected controller environment variables (defaults in parentheses):
+//   WIN_HOST, WIN_USER, WIN_PASSWORD   Windows box (OpenSSH, cmd shell)
+//   API_URL, API_KEY                   test C2 API (http://127.0.0.1:8081)
+//   TEST_C2_HOST, TEST_C2_PORT         agent call-home target (8443)
+//   WINFUNCS_SEGMENTS                  segments to run (all)
+//   WINFUNCS_SKIP                      segments to suppress (none)
+//   WINFUNCS_SOAK_SECS                 soak duration (600)
+//   AGENT_KEEP                         keep agent for debugging (0)
+pipeline {
+  agent any
+  options { timestamps(); disableConcurrentBuilds() }
+  stages {
+    stage('Checkout') {
+      steps { checkout scm }
+    }
+    stage('Windows Functional Suite') {
+      // OPTIONAL stage: enabled only when the controller defines WIN_HOST.
+      when {
+        expression { env.WIN_HOST != null && env.WIN_HOST != "" }
+      }
+      steps {
+        catchError(buildResult: 'SUCCESS', stageResult: 'FAILURE') {
+          // The suite reads plain environment variables; Jenkins already
+          // exposes the controller's global env vars to sh steps. Only
+          // harmless defaults are filled in here - secrets come straight
+          // from the controller environment (prefer credentials bindings
+          // for WIN_PASSWORD / API_KEY on shared controllers).
+          sh '''
+            env \
+              API_URL="${API_URL:-http://127.0.0.1:8081}" \
+              TEST_C2_PORT="${TEST_C2_PORT:-8443}" \
+              WINFUNCS_SEGMENTS="${WINFUNCS_SEGMENTS:-core,fs,ext,media,cred,persist,net,pty,ads,soak}" \
+              WINFUNCS_SKIP="${WINFUNCS_SKIP:-}" \
+              WINFUNCS_SOAK_SECS="${WINFUNCS_SOAK_SECS:-600}" \
+              AGENT_KEEP="${AGENT_KEEP:-0}" \
+              ./tools/windows_functional_tests.sh
+          '''
+        }
+      }
+      post {
+        failure { echo 'Windows functional suite failed (optional stage - see log)' }
+      }
+    }
+  }
+  post {
+    always {
+      // Kill stray HELD ssh deploy helpers if a stage was aborted mid-run:
+      // their command lines carry the remote agent path rcm-winfuncs-*.
+      sh 'pkill -f "rcm-winfuncs-" 2>/dev/null || true'
+      // Docker hygiene, same as the main Jenkinsfile.
+      sh 'docker volume ls -q | grep -E "rcm-(integration|unit-tests)" | xargs -r docker volume rm -f 2>/dev/null || true'
+      sh './tools/disk-hygiene.sh --yes || true'
+    }
+  }
+}

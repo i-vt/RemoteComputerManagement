@@ -41,7 +41,7 @@ async fn tcp_listener_start_reports_ok() {
     assert!(res.is_ok(), "free port should start: {:?}", res.err());
 }
 
-// ── Wave 3 additions : frame codec + link-id allocator ─────────
+// ── Wave 3 additions: frame codec + link-id allocator ─────────
 
 use rcm::common::PivotFrame;
 use tokio::io::AsyncReadExt;

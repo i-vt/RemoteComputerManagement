@@ -67,7 +67,7 @@ impl PackageRegistry {
     /// key = computer_id if non-empty, else hostname, else "unknown-target".
     /// The (unprefixed) key doubles as the instance id written into
     /// .rcmtarget, so the same target always reopens the same root folder
-    /// (REQ-3.1). In the map the key is namespaced as "cid:<key>" so a
+    /// . In the map the key is namespaced as "cid:<key>" so a
     /// hostile computer_id like "root:HOST-A" can never collide with a
     /// by_root_name cache entry.
     pub fn for_target(
@@ -113,6 +113,42 @@ impl PackageRegistry {
 
     pub fn list(&self) -> Vec<Arc<PackageManager>> {
         self.map.iter().map(|r| r.value().clone()).collect()
+    }
+
+    /// Drop every cached manager for a target (both indexes, both cache
+    /// key shapes). Used by the failed-registration sweep before deleting
+    /// a PRISTINE package dir: without eviction a cached PackageManager
+    /// would keep pointing at the removed root and the next artifact store
+    /// would fail on the missing directory instead of recreating the
+    /// package via create_or_open. `root_name` is the on-disk folder the
+    /// caller located (package_if_exists), so entries cached ONLY under
+    /// the "root:<name>" key are evicted too.
+    pub fn evict_target(
+        &self,
+        hostname: &str,
+        computer_id: &str,
+        root_name: &str,
+    ) -> Option<Arc<PackageManager>> {
+        let instance_key = if !computer_id.is_empty() {
+            computer_id.to_string()
+        } else if !hostname.is_empty() {
+            hostname.to_string()
+        } else {
+            "unknown-target".to_string()
+        };
+        // Same whole-sequence lock as for_target/by_root_name so eviction
+        // can never interleave with a get-or-create.
+        let _g = self.lock();
+        let mut first: Option<Arc<PackageManager>> = None;
+        for map_key in [format!("cid:{}", instance_key), format!("root:{}", root_name)] {
+            if let Some((_, pm)) = self.map.remove(&map_key) {
+                if first.is_none() {
+                    first = Some(pm);
+                }
+            }
+        }
+        self.root_index.remove(root_name);
+        first
     }
 }
 

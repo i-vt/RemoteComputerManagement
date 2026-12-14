@@ -41,7 +41,7 @@ ship the result.
 | `--jitter-min` | `0` | Minimum extra random sleep, in milliseconds (0 disables jitter) |
 | `--jitter-max` | `100` | Maximum extra random sleep, in milliseconds; the agent picks `jitter_min..=jitter_max` each cycle |
 | `--bloat` | `0` | Add N megabytes of padding to increase binary size |
-| `--debug` | `false` | Enable debug output on the agent |
+| `--debug` | `false` | Enable debug output on the agent (see "Debug logging" below) |
 | `--days` | `0` | Kill date: agent self-destructs after N days (0 = never) |
 | `--name` | - | Artifact filename base override (sanitized to `[A-Za-z0-9._-]`); replaces `<format>_<platform>_<id>` in `dist/` |
 | `--certs-dir` | `certs/` | Directory with `ca.crt`, `client.crt`, `client.key.der` to embed instead of the stock certs (restored after the build) |
@@ -50,6 +50,31 @@ There is no DNS transport. The supported wire protocols are TLS, raw TCP,
 named pipes, and HTTP(S); if you need DNS-shaped traffic, the closest option
 is `https` with the `cloudflare_dns.json` traffic profile, which is a
 DoH-shaped HTTP profile, not a real DNS channel.
+
+### Debug logging (`--debug`)
+
+A `--debug` agent always writes a rotating JSON-lines debug log to
+`<data_dir>/logs/agent-debug.log` - `%LOCALAPPDATA%\<machine-hash>\logs\agent-debug.log`
+on Windows, `./data/logs/agent-debug.log` elsewhere. This works for
+GUI-subsystem agents (no console) and hibernation mode alike: tracing
+events, `log`-crate records (rustls handshake detail, reqwest, ...) and
+the debug `println!`/`eprintln!` sites are all bridged into the file.
+Record schema matches the server/agent module logs
+(`ts_local`/`ts_utc`/`level`/`module`/`message`), and the same
+`RCM_LOG_MAX_FILE_MB` (default 10) / `RCM_LOG_MAX_TOTAL_MB` (default 100)
+rotation budgets apply. `console-subsystem` (test-only) builds and
+non-Windows agents additionally mirror the output to the console.
+Non-debug builds write nothing and install no logging at all (OPSEC).
+
+### Failed-registration loot hygiene
+
+Package (loot) dirs are created lazily on the first collected artifact -
+never at registration time. As defense in depth, a connection whose
+session never completes registration (unknown build id, failed challenge
+HMAC, DB error) triggers a sweep on disconnect: a package dir attributed
+to the announced identity is removed only while it is still pristine
+(ownership marker + empty standard dirs, no artifacts). Packages with any
+collected content are never touched.
 
 ### Platform support at a glance
 
@@ -96,6 +121,7 @@ These flags control the TLS ClientHello independently of the actual connection e
 | `--guard-no-system` | `false` | Exit if running as SYSTEM / root |
 | `--valid-parents <list>` | *(disabled)* | Comma-separated exe basenames the parent process must match (e.g. `explorer.exe,svchost.exe`); bare names only, no paths |
 | `--allow-vm` | `false` | Skip the built-in VM/sandbox artifact check. Use for known KVM/qemu cloud VPS targets; the check false-positives there |
+| `--self-delete-on-detection` | `false` | Bake in the self-delete opt-in: the agent deletes its binary and exits when the anti-debug battery trips (runtime `RCM_SELF_DELETE_ON_DETECTION` still overrides) |
 
 ### Egress Proxy
 
@@ -272,7 +298,140 @@ u8 tags for `transport` (`0`=tls, `1`=tcp_plain, `2`=named_pipe, `3`=http,
 `3`=failover). Full field tables and a complete example:
 [Fallback & DGA - Fallback File Format](fallback.md#fallback-file-format-positional-json).
 
+## Dep Packaging
+
+BLUF: the builder ships the SKELETON by default (bare-minimum agent,
+`--no-default-features --features core`); `--full` restores the complete
+capability set and `--deps <csv>` adds single capability groups. Optional
+groups left out of the build stay REGISTERED in the scripting engine but
+answer every call with a structured `DEP_MISSING:<dep id>` stub error, so
+extension scripts fail at call time, never at load time. The crate-level
+`default = ["full"]` in Cargo.toml is a DEV/CI convenience only (plain
+`cargo test` keeps covering the full surface); it never decides the shipped
+agent profile - the builder does.
+
+### Feature groups (Cargo.toml)
+
+- `core` - bare-minimum agent surface. No optional group. This is the
+  builder's default profile.
+- `full` - meta-feature: every dep capability group (the old default).
+- `dep-ps` - PowerShell-backed exec natives (`exec_os`, `exec_os_timeout`;
+  the scripting front of the spawn_shell/powershell wrapper). Dep id
+  `psrunner`.
+- `dep-injection` - injection helpers on the Rhai scripting surface plus
+  the `inmem:pe` handler. Dep id `injectionpack`.
+- `dep-media` - mic/screenshot/clipboard native helpers. Dep id `mediapack`.
+- `dep-cred-native` - native browser-crypto helpers (dpapi / browser
+  vault / credential-file readers). Dep id `credpack`.
+- Group OFF: the group's natives return
+  `DEP_MISSING:<dep id>: <fn>: capability <cap> unavailable in skeleton
+  build; fetch dep <dep id> or rebuild with --deps <flag>` at call time
+  (stub layer: `src/agent/scripting/depstub.rs`).
+
+### New flags
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--full` | off | Build with ALL capability groups (feature `full`). Without it the build is the skeleton (`--no-default-features --features core`). |
+| `--skeleton` | - | Deprecated no-op (skeleton is the default now); accepted so old build scripts keep working. |
+| `--deps <csv>` | - | Extra cargo features, e.g. `dep-media,dep-cred-native`. Shorthands `ps`, `cred-native`, `injection`, `media` map onto the `dep-*` names. Token `mem-only` is special: sets `--cfg dep_mem_only` and stamps `RCM_DEP_MODE=memory` |
+| `--deps-preload <id@version,..>` | - | Embed depot blobs into the agent as an encrypted preload store |
+| `--deps-preload-dir <dir>` | `$RCM_DEPOT_DIR` | Depot directory for `--deps-preload` |
+| `--dep-abi <x.y.z>` | `1.0.0` | Dependency ABI version stamped into the build |
+
+Rules and limits:
+
+- Skeleton with dll-based formats: cargo applies `--no-default-features`
+  to the selected package only. The `rcm` default features stay ON for
+  `-p client_dll` builds. The builder prints a note and still forwards the
+  feature selection as `rcm/<feature>`.
+- `--deps-preload` fails fast when the depot dir, a blob, or a manifest is
+  missing or invalid. Validation runs before key generation, so a rejected
+  build leaves no orphan server keys.
+- Depot layout (written by `tools/package_dep.sh`):
+  `<depot>/<id>-<version>.bin` and `<depot>/<id>-<version>.manifest.json`.
+
+### Build-time codegen (build.rs)
+
+The builder passes dep state as env vars on the agent compile. `build.rs`
+reads them and writes two files under `OUT_DIR`. Nothing is committed.
+
+- `dep_stamp.rs` - `DEP_ABI`, `DEP_MODE_DEFAULT`, `DEP_MEM_ONLY` consts.
+- `embedded_deps.rs` - `EMBEDDED_DEPS` table: manifest JSON string plus
+  ciphertext blob (`include_bytes!`) per entry. Empty table when no preload.
+- The ABI is also visible as `option_env!("RCM_DEP_ABI")`.
+- The agent includes the files from `src/agent/deps.rs` with
+  `include!(concat!(env!("OUT_DIR"), "/dep_stamp.rs"))` and reports
+  `DEP_ABI` in its check-in.
+
+### Packaging tool
+
+`tools/package_dep.sh <dep_dir> <id> <version> <kind> <platforms_csv>
+<capabilities_csv> <master_key_hex> <cipher>`
+
+- Packs `dep_dir` into a tar.gz payload, encrypts it, writes blob + manifest.
+- Crypto: HKDF-SHA256 key derivation, AES-256-GCM or XChaCha20-Poly1305.
+  Needs python3 with `cryptography`; XChaCha also needs PyNaCl.
+- Blob format: magic `RCMDEP01`, cipher tag, 16-byte salt, nonce,
+  ciphertext. Self-describing; the manifest carries no crypto fields.
+- Manifest fields, exact: `id`, `version`, `sha256`, `size`, `platforms`,
+  `min_agent_abi`, `min_server`, `capabilities`, `kind`, `signature`.
+  `sha256` and `size` describe the plaintext payload.
+- Signing: set `RCM_SIGNING_KEY_PATH` to an Ed25519 PKCS8 PEM. The signature
+  covers `rcm-dep-v1|<id>|<version>|<sha256>`, base64-encoded. Without a key
+  the signature field is empty and the tool prints a warning.
+- Test: `tools/package_dep_test.sh` - syntax check plus a crypto roundtrip.
+  It skips the roundtrip (exit 0, printed note) when the optional python
+  libraries are missing.
+
+### Environment
+
+See `.env.example` for all `RCM_DEP_*` and `RCM_LOG_*` variables, defaults,
+and the install-time note.
+
 ## Output Formats
+
+### Cross-target compilation (`--target`)
+
+`--target <triple>` overrides the `--platform`-derived Rust target triple,
+enabling ARM / 32-bit cross builds (A6):
+
+```bash
+cargo run --bin builder -- \
+  --host 10.0.0.1 --port 4443 --platform linux \
+  --target armv7-unknown-linux-musleabihf --format exe
+
+cargo run --bin builder -- \
+  --host 10.0.0.1 --port 4443 --platform linux \
+  --target aarch64-unknown-linux-musl --format exe
+```
+
+Rules and limitations (enforced, fail-fast):
+
+- The triple is shape-validated (`<arch>-<vendor>-<sys>[-<abi>]`, ASCII
+  `[A-Za-z0-9-_]`); anything else is rejected before cargo runs.
+- Only `--format exe` / `service` / `stager` are supported with a custom
+  target. `dll` / `shellcode` / `donut` / `pe_to_shellcode` embed
+  x64-Windows stubs and are refused for arbitrary triples.
+- PE resources (icon / VERSIONINFO via windres) are x86_64-only and are
+  skipped with a warning for other triples.
+- The target must be installed: `rustup target add <triple>` (the builder
+  tries this once automatically for custom targets, then bails with the
+  exact command).
+
+Linkers:
+
+- musl targets (`*-unknown-linux-musl*`) link self-contained through
+  rust-lld - no C toolchain is required for the pure-Rust agent.
+- gnu targets and any build that gains a C dependency need a cross C
+  toolchain. Point cargo at it via the environment - nothing is
+  hardcoded:
+
+```bash
+CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER=arm-linux-gnueabihf-gcc \
+CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
+cargo run --bin builder -- ... --target armv7-unknown-linux-gnueabihf
+```
 
 ### EXE (default)
 Standard executable. Run directly or via any execution method.
@@ -417,3 +576,49 @@ cargo run --bin builder -- \
   --transport tls --platform linux \
   --format exe --sleep 5
 ```
+## CI Profile (`--ci-profile`)
+
+Fast-compile profile for CI loops. Use it when you are iterating on agent
+code in a pipeline and wall-clock compile time matters more than the last
+percent of dead-code elimination. Default: OFF - operator release builds
+keep the full opsec profile unchanged.
+
+```bash
+cargo run --bin builder -- \
+  --host 10.0.0.1 --port 4443 --platform windows --format exe \
+  --ci-profile
+# prints: [*] Profile: ci (fast compile, thin LTO, cgu=16)
+```
+
+What changes (agent compile step only - client/stager/dll, including the
+stager's staged-payload compile):
+
+| Knob            | Default (release opsec) | `--ci-profile`      |
+|-----------------|-------------------------|---------------------|
+| `lto`           | `true` (full fat LTO)   | `"thin"`            |
+| `codegen-units` | `1`                     | `16`                |
+
+Both are applied as cargo `--config profile.release.<key>=<value>`
+overrides on the agent cargo invocation (cargo then passes `-C lto=thin`
+and `-C codegen-units=16` to rustc instead of `-C lto` and
+`-C codegen-units=1`). They are NOT passed via RUSTFLAGS on purpose: cargo
+still forwards the manifest `[profile.release]` values as rustc flags, and
+rustc hard-errors on a singleton `-C` option given twice.
+
+What stays opsec-identical (the binary string surface is unchanged - the
+string audit still passes):
+
+- `opt-level = "z"`, `panic = "abort"`, `strip = true`, `debug = false`
+- `-Ztrim-paths` and `-Zbuild-std=std,panic_abort` (where the pinned
+  nightly + rust-src are available)
+- `-Zlocation-detail=none -Cpanic=immediate-abort` and all
+  `--remap-path-prefix` / allow flags
+- feature selection (`--skeleton` default, `--full`, `--deps`) and all
+  agent cfgs (`agent_build`, `dep_mem_only`)
+- encrypted config blob, certs, and key material - the runtime config is
+  untouched
+
+`--ci-profile` composes with `--platform windows|linux|macos` and
+`--skeleton`. Do not ship CI-profile artifacts on engagements: thin LTO +
+16 codegen units produce a slightly larger, marginally less optimized
+binary than the release opsec profile.

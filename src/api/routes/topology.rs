@@ -1,18 +1,18 @@
 // src/api/routes/topology.rs
 //
 // GET /api/topology/plan?target=<ip>
-//   Returns route candidates across all connected sessions that can reach
-//   the target IP or CIDR. Completely passive - no probes sent, no new
-//   network traffic generated. Analysis is over data agents already reported
-//   at registration.
+// Returns route candidates across all connected sessions that can reach
+// the target IP or CIDR. Completely passive - no probes sent, no new
+// network traffic generated. Analysis is over data agents already reported
+// at registration.
 //
 // GET /api/topology/snapshot
-//   Full cross-session topology view: all candidates, shared networks, and
-//   overlapping-CIDR conflicts.
+// Full cross-session topology view: all candidates, shared networks, and
+// overlapping-CIDR conflicts.
 //
 // Routes to register in src/api/mod.rs:
-//   .route("/api/topology/plan", get(topology::plan))
-//   .route("/api/topology/snapshot", get(topology::snapshot))
+// .route("/api/topology/plan", get(topology::plan))
+// .route("/api/topology/snapshot", get(topology::snapshot))
 
 use axum::{
     extract::{Query, State},

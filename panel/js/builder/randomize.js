@@ -9,10 +9,10 @@
 // so they never reach the build payload.
 //
 // Backend constraints honored here:
-//   * artifact name  -> ^[A-Za-z0-9._-]{1,64}$
-//   * icon preset    -> one of the five stock values (or empty)
-//   * version fields -> free-form strings; we emit dotted numeric quads
-//   * ELF comment    -> free-form string
+// * artifact name -> ^[A-Za-z0-9._-]{1,64}$
+// * icon preset -> one of the five stock values (or empty)
+// * version fields -> free-form strings; we emit dotted numeric quads
+// * ELF comment -> free-form string
 //
 // Loaded before js/builder.js; builder.js degrades gracefully (error
 // toast) if this file is missing.

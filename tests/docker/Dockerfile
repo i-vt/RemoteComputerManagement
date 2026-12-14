@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1
 # tests/docker/Dockerfile
 # Multi-stage build for RCM integration testing.
 #
@@ -21,10 +22,25 @@ FROM rustlang/rust:nightly-2026-08-22 AS builder
 
 RUN rustup component add rust-src --toolchain nightly-2026-08-22
 
+# sccache (SBOM): mozilla/sccache v0.10.0, static musl x86_64 binary from
+# GitHub releases, SHA256-verified below. Provides a shared rustc cache
+# (RUSTC_WRAPPER) for the Linux dependency compile steps; the cache itself
+# lives in a BuildKit cache mount (/sccache) so it survives layer-cache
+# invalidation. Scoped to the plain Linux `cargo build`/`cargo test` steps:
+# the agent cross builds go through the builder binary (-Zbuild-std,
+# mingw-w64) where sccache is not yet validated in this pipeline.
+ARG SCCACHE_VERSION=0.10.0
+ARG SCCACHE_SHA256=1fbb35e135660d04a2d5e42b59c7874d39b3deb17de56330b25b713ec59f849b
 RUN apt-get update && apt-get install -y \
-    pkg-config libssl-dev openssl cmake binutils \
+    pkg-config libssl-dev openssl cmake binutils curl ca-certificates \
     gcc-mingw-w64-x86-64 musl-tools osslsigncode \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && curl -fsSL -o /tmp/sccache.tar.gz \
+        "https://github.com/mozilla/sccache/releases/download/v${SCCACHE_VERSION}/sccache-v${SCCACHE_VERSION}-x86_64-unknown-linux-musl.tar.gz" \
+    && echo "${SCCACHE_SHA256}  /tmp/sccache.tar.gz" | sha256sum -c - \
+    && tar xzf /tmp/sccache.tar.gz -C /tmp \
+    && install -m 0755 "/tmp/sccache-v${SCCACHE_VERSION}-x86_64-unknown-linux-musl/sccache" /usr/local/bin/sccache \
+    && rm -rf /tmp/sccache.tar.gz "/tmp/sccache-v${SCCACHE_VERSION}-x86_64-unknown-linux-musl"
 
 WORKDIR /build
 COPY Cargo.toml Cargo.lock* rust-toolchain.toml ./
@@ -48,42 +64,67 @@ RUN rustup target add x86_64-pc-windows-gnu
 # no-op. If not (first build / lock not committed), it creates one.
 RUN if [ ! -f Cargo.lock ]; then cargo generate-lockfile; fi
 
-# Build all binary targets in release mode
-RUN cargo build --release --locked --bin server --bin builder --bin client 2>&1
+# Build all binary targets in release mode.
+# BuildKit cache mounts keep the cargo registry, target/, and the sccache
+# store across builds even when a source change invalidates the layer
+# cache, so a cache miss no longer re-downloads/rebuilds every dependency.
+# NOTE: cache mounts are NOT written to the image layer - the artifact
+# export step in the audit stage copies out what downstream stages COPY.
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/build/target \
+    --mount=type=cache,target=/sccache \
+    RUSTC_WRAPPER=/usr/local/bin/sccache SCCACHE_DIR=/sccache \
+    cargo build --release --locked --bin server --bin builder --bin client 2>&1
 
 # ── Stage 2: Unit test gate ─────────────────────────────────────────────
 # Runs unit + integration tests. NO || true - a test failure stops the
 # entire Docker build. This is intentional: broken tests should never
 # produce a "green" integration run.
 FROM builder AS unit-test
-RUN cargo test --lib --tests --locked 2>&1
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/build/target \
+    --mount=type=cache,target=/sccache \
+    RUSTC_WRAPPER=/usr/local/bin/sccache SCCACHE_DIR=/sccache \
+    cargo test --lib --tests --locked 2>&1
 
 # ── Stage 3: Build test agents ──────────────────────────────────────────
 # Depends on unit-test so agents are only built after tests pass.
 FROM unit-test AS agents
 
 # "c2-server" is the deterministic Docker Compose network hostname.
-RUN mkdir -p dist && \
+# --ci-profile selects the CI compile profile (thin-local LTO,
+# codegen-units=16) added to the builder binary for exactly this pipeline.
+# The cache mounts let the builder binary's internal cargo invocations
+# (--target-dir /build/target) reuse dependency artifacts across builds.
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/build/target \
+    mkdir -p dist && \
     ./target/release/builder --host c2-server --port 4443 --transport tls \
         --platform linux --sleep 2 --jitter-min 0 --jitter-max 0 --debug && \
     cp dist/exe_linux_* /build/agent-tls && \
     rm -f dist/exe_linux_* && \
     echo "[+] TLS agent built"
 
-RUN ./target/release/builder --host c2-server --port 4480 --transport http \
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/build/target \
+    ./target/release/builder --ci-profile --host c2-server --port 4480 --transport http \
         --platform linux --sleep 2 --jitter-min 0 --jitter-max 0 --debug && \
     cp dist/exe_linux_* /build/agent-http && \
     echo "[+] HTTP agent built"
 
 # Cross-compile Windows agents (mingw-w64)
-RUN rm -f dist/exe_windows_* && \
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/build/target \
+    rm -f dist/exe_windows_* && \
     ./target/release/builder --host c2-server --port 4443 --transport tls \
         --platform windows --sleep 2 --jitter-min 0 --jitter-max 0 --debug && \
     cp dist/exe_windows_*.exe /build/agent-tls.exe && \
     rm -f dist/exe_windows_* && \
     echo "[+] Windows TLS agent built"
 
-RUN ./target/release/builder --host c2-server --port 4480 --transport http \
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/build/target \
+    ./target/release/builder --ci-profile --host c2-server --port 4480 --transport http \
         --platform windows --sleep 2 --jitter-min 0 --jitter-max 0 --debug && \
     cp dist/exe_windows_*.exe /build/agent-http.exe && \
     echo "[+] Windows HTTP agent built"
@@ -93,8 +134,10 @@ RUN cp Cargo.lock /build/Cargo.lock.export
 
 # Build hibernation (dweller) agent - TLS transport, short sleep so it
 # stays visible in /api/hosts throughout the test suite run.
-RUN rm -f dist/exe_linux_* && \
-    ./target/release/builder --host c2-server --port 4443 --transport tls \
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/build/target \
+    rm -f dist/exe_linux_* && \
+    ./target/release/builder --ci-profile --host c2-server --port 4443 --transport tls \
         --platform linux --sleep 5 --jitter-min 0 --jitter-max 2 --debug \
         --hibernation --batch-size 3 && \
     cp dist/exe_linux_* /build/agent-hibernation
@@ -102,7 +145,9 @@ RUN rm -f dist/exe_linux_* && \
 # Conditionally build pivot chain agents
 COPY tests/docker/scripts/build-pivot-agents.sh /build/build-pivot-agents.sh
 ARG BUILD_PIVOT_AGENTS=false
-RUN if [ "$BUILD_PIVOT_AGENTS" = "true" ]; then \
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/build/target \
+    if [ "$BUILD_PIVOT_AGENTS" = "true" ]; then \
         bash /build/build-pivot-agents.sh; \
     else \
         mkdir -p /build/pivot-agents && touch /build/pivot-agents/.empty; \
@@ -116,14 +161,31 @@ RUN if [ "$BUILD_PIVOT_AGENTS" = "true" ]; then \
 # stage COPYs from this stage, so no server image can be produced from a
 # leaky agent build.
 FROM agents AS audit
-
 COPY tools/ /build/tools/
-RUN rm -rf dist && \
+
+# The denylist gate vets the SHIPPABLE profile. CI-profile binaries (agents
+# stage) use thin-local LTO + cgu=16, which changes literal merging and the
+# denylist surface, so this stage builds with the default release profile.
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/build/target \
+    rm -rf dist && \
     ./target/release/builder --host c2-server --port 4443 --transport tls \
         --platform windows --sleep 2 --jitter-min 0 --jitter-max 0 && \
     sh tools/string_audit.sh dist/exe_windows_*.exe && \
     rm -rf dist && \
     echo "[+] String audit passed"
+
+# ── Artifact export ─────────────────────────────────────────────────────
+# The compile steps above run with BuildKit cache mounts on /build/target
+# and /usr/local/cargo/registry. Cache-mount content is NOT part of the
+# image layer, but the server stage COPYs the release binaries and seeds
+# the registry from this stage. Copy both out of the mounts into real
+# layer paths here so the downstream COPY --from=audit instructions work.
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/build/target \
+    mkdir -p /build/bin-export && \
+    cp /build/target/release/server /build/target/release/builder /build/bin-export/ && \
+    cp -r /usr/local/cargo/registry /build/registry-export
 
 # ── Stage 5: Server runtime ────────────────────────────────────────────
 # Inherits debian:trixie-slim for a lean base, but augments it with the
@@ -184,7 +246,10 @@ COPY --from=audit /build/extensions/ ./extensions/
 # artifact (RUSTFLAGS fingerprint mismatch) and then attempt a full
 # recompile - slower than starting clean and blowing BUILD_TIMEOUT.
 # Instead, seed the registry cache only so crates don't re-download.
-COPY --from=audit /usr/local/cargo/registry /usr/local/cargo/registry
+# The registry lives in a BuildKit cache mount during the build stages, so
+# it is exported to /build/registry-export (see the audit stage) and
+# copied from there.
+COPY --from=audit /build/registry-export /usr/local/cargo/registry
 
 # Certs are copied rather than regenerated here because the pre-built
 # agent binaries (agent-tls, agent-http, agent-hibernation) compiled in
@@ -210,8 +275,11 @@ RUN RUSTFLAGS="--remap-path-prefix /opt/rcm=/src --remap-path-prefix /usr/local/
     && echo "[prewarm] dependency cache ready"
 
 # ── Server runtime artifacts ────────────────────────────────────────────
-COPY --from=audit /build/target/release/server ./server
-COPY --from=audit /build/target/release/builder ./builder
+# Sourced from /build/bin-export: /build/target is a BuildKit cache mount
+# in the build stages, so the release binaries are exported to a real
+# layer path by the audit stage.
+COPY --from=audit /build/bin-export/server ./server
+COPY --from=audit /build/bin-export/builder ./builder
 COPY --from=audit /build/c2_audit.db ./c2_audit.db
 
 # ── Pre-built agent binaries ────────────────────────────────────────────

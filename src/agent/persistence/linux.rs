@@ -352,8 +352,8 @@ pub fn remove_systemd(unit_name: &str) -> Result<String, String> {
 //
 // Injects a backgrounded launch line into ~/.bashrc and ~/.profile.
 // The entry is wrapped in a sentinel-guarded block so:
-//   1. Duplicate injection is idempotent
-//   2. Removal is exact (sentinel delimiters, no regex-based line matching)
+// 1. Duplicate injection is idempotent
+// 2. Removal is exact (sentinel delimiters, no regex-based line matching)
 
 static SENTINEL_START: OnceLock<String> = OnceLock::new();
 static SENTINEL_END:   OnceLock<String> = OnceLock::new();

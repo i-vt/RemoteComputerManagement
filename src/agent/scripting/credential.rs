@@ -6,12 +6,33 @@
 // so operator scripts don't have to re-implement the logic.
 
 use rhai::Engine;
+#[cfg(feature = "dep-cred-native")]
 use std::{fs, path::PathBuf};
+#[cfg(feature = "dep-cred-native")]
 use serde_json::json;
 use crate::strcrypt_rt;
 use strcrypt::aes_str;
 
+// ── dep-cred-native gate ────────────────────────────────────────────────
+// Credential-file readers (SSH/AWS/Vault/Kube/Docker/Git/npm + sweep).
+// Feature ON: the real impl below. Feature OFF (skeleton): DEP_MISSING
+// stubs (dep id "credpack").
+
+/// Register the credential-file group on `engine`: the real natives when the group
+/// is active (compiled-in feature, or the credpack dep installed -
+/// fix/dep-chunk-stage), otherwise DEP_MISSING stubs.
 pub fn register(engine: &mut Engine) {
+    #[cfg(feature = "dep-cred-native")]
+    if super::depstub::group_active(super::depstub::GROUP_CRED) {
+        return register_real(engine);
+    }
+    register_stub(engine);
+}
+
+/// The real natives. Only compiled with the dep-cred-native feature
+/// .
+#[cfg(feature = "dep-cred-native")]
+pub fn register_real(engine: &mut Engine) {
 
     // ── SSH private keys ──────────────────────────────────────────────────────
     // Scans ~/.ssh/ (or a provided directory) for private key files.
@@ -116,10 +137,24 @@ pub fn register(engine: &mut Engine) {
     });
 }
 
+/// Skeleton stubs: every gated name returns DEP_MISSING:credpack.
+fn register_stub(engine: &mut Engine) {
+    let d = super::depstub::DEP_CREDPACK;
+    super::depstub::register_dep_stub(engine, d, &aes_str!("internal_ssh_keys"));
+    super::depstub::register_dep_stub(engine, d, &aes_str!("internal_aws_credentials"));
+    super::depstub::register_dep_stub(engine, d, &aes_str!("internal_vault_token"));
+    super::depstub::register_dep_stub(engine, d, &aes_str!("internal_kube_config"));
+    super::depstub::register_dep_stub(engine, d, &aes_str!("internal_docker_config"));
+    super::depstub::register_dep_stub(engine, d, &aes_str!("internal_git_credentials"));
+    super::depstub::register_dep_stub(engine, d, &aes_str!("internal_npm_token"));
+    super::depstub::register_dep_stub(engine, d, &aes_str!("internal_credential_sweep"));
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Helpers
 // ─────────────────────────────────────────────────────────────────────────────
 
+#[cfg(feature = "dep-cred-native")]
 fn home_path(rel: &str) -> PathBuf {
     #[cfg(target_os = "windows")]
     let home = std::env::var(aes_str!("USERPROFILE")).unwrap_or_default();
@@ -129,6 +164,7 @@ fn home_path(rel: &str) -> PathBuf {
     PathBuf::from(home).join(rel)
 }
 
+#[cfg(feature = "dep-cred-native")]
 fn read_home(rel: &str) -> String {
     fs::read_to_string(home_path(rel))
         .unwrap_or_else(|e| format!("{}{}", aes_str!("Error: "), e))

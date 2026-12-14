@@ -157,6 +157,58 @@ pub struct BuildRequest {
     #[serde(default = "default_dga_count")]      pub dga_count:          u32,
     /// Comma-separated TLD list for DGA (CLI default "com,net,org").
     #[serde(default = "default_dga_tlds")]       pub dga_tlds:           String,
+    // ── Cross-target override (CLI --target) ───────────────────────────
+    /// Rust target triple replacing the --platform-derived one (e.g.
+    /// aarch64-unknown-linux-musl, armv7-unknown-linux-musleabihf).
+    /// Requires `rustup target add <triple>` on the build host. exe /
+    /// service / stager formats only - the shellcode conversions are
+    /// x64-Windows-specific (the CLI rejects other combinations).
+    #[serde(default)]                            pub target:             Option<String>,
+    // ── Sandbox / self-defense policy (baked into the agent) ───────────
+    /// Bake the self-delete-on-detection opt-in into the agent
+    /// (CLI --self-delete-on-detection). Default: off.
+    #[serde(default)]                            pub self_delete_on_detection: bool,
+    /// Sandbox/VM trip policy baked into the agent (CLI --sandbox-policy):
+    /// decoy | quiet-exit | self-remove | ignore. A baked value wins over
+    /// the agent config file and RCM_SANDBOX_POLICY. None = runtime layers
+    /// stay in control. allow_vm forces the policy to ignore.
+    #[serde(default)]                            pub sandbox_policy:     Option<String>,
+    /// Decoy message printed to stderr when the "decoy" policy fires
+    /// (CLI --decoy-message). None = built-in fake libssl loader error.
+    #[serde(default)]                            pub decoy_message:      Option<String>,
+    // ── Modular dependency packaging (CLI --full/--deps/...) ───────────
+    /// Full-capability agent: compile with all dep capability groups ON
+    /// (CLI --full). Without it the builder ships the skeleton
+    /// (--no-default-features --features core).
+    #[serde(default)]                            pub full:               bool,
+    /// Deprecated no-op kept for CLI parity (CLI --skeleton; skeleton is
+    /// the default profile now). Forwarded verbatim.
+    #[serde(default)]                            pub skeleton:           bool,
+    /// CI compile profile for the agent step: thin LTO / 16 codegen units
+    /// instead of the default opsec LTO knobs (CLI --ci-profile).
+    /// CI use only.
+    #[serde(default)]                            pub ci_profile:         bool,
+    /// Console-subsystem test agent (CLI --console): attaches to the parent
+    /// console so CI smoke can hold the agent via a live SSH session. Never
+    /// ship console agents.
+    #[serde(default)]                            pub console:            bool,
+    /// Comma-separated extra cargo features / dep shorthands for the agent
+    /// build (CLI --deps; "mem-only" selects the memory-only dep store).
+    #[serde(default)]                            pub deps:               Option<String>,
+    /// Comma-separated id@version depot deps to embed as an encrypted
+    /// preload store (CLI --deps-preload).
+    #[serde(default)]                            pub deps_preload:       Option<String>,
+    /// Depot directory for deps_preload (CLI --deps-preload-dir;
+    /// default: $RCM_DEPOT_DIR on the build host).
+    #[serde(default)]                            pub deps_preload_dir:   Option<String>,
+    /// Dependency ABI version stamped into the agent build, x.y.z
+    /// (CLI --dep-abi; default 1.0.0).
+    #[serde(default)]                            pub dep_abi:            Option<String>,
+    // ── Toolchain escape hatch (CLI --allow-stable-leak) ───────────────
+    /// Permit building on a STABLE toolchain (CLI --allow-stable-leak).
+    /// Stable cannot strip panic file:line metadata, so the binary leaks
+    /// source-tree paths - throwaway dev builds only.
+    #[serde(default)]                            pub allow_stable_leak:  bool,
 }
 
 fn default_platform()   -> String { "linux".into() }
@@ -168,7 +220,7 @@ fn default_sleep()      -> u64   { 40 }
 // the panel defaults (0/100).
 fn default_jmin()       -> u32   { 0 }
 fn default_jmax()       -> u32   { 100 }
-fn default_sleep_mask() -> String { "ekko".into() }
+fn default_sleep_mask() -> String { "none".into() }
 fn default_true()       -> bool  { true }
 fn default_sc_hash()    -> String { "0x10".into() }
 fn default_sc_userdata()-> String { "None".into() }
@@ -471,6 +523,83 @@ fn validate_request(req: &BuildRequest) -> Result<(), String> {
             return Err("dga_tlds must be 1..=16 comma-separated DNS labels ([a-z0-9-], <=24 chars each)".into());
         }
     }
+    // Cross-target triple: plain [A-Za-z0-9._-], bounded. The CLI rejects
+    // empty/implausible triples too; rustup target add must have happened
+    // on the build host beforehand.
+    if let Some(t) = &req.target {
+        if t.is_empty() || t.len() > 64
+            || !t.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-')
+        {
+            return Err("target must be a Rust target triple ([A-Za-z0-9._-], <=64 chars)".into());
+        }
+    }
+    // Baked sandbox policy: only the four values the CLI accepts.
+    if let Some(p) = &req.sandbox_policy {
+        match p.as_str() {
+            "decoy" | "quiet-exit" | "self-remove" | "ignore" => {}
+            o => return Err(format!("invalid sandbox_policy: {}", o)),
+        }
+    }
+    if let Some(m) = &req.decoy_message {
+        if m.len() > 256 || m.chars().any(|c| c.is_control()) {
+            return Err("decoy_message must be <=256 chars with no control characters".into());
+        }
+    }
+    // deps: same token rules as the CLI's parse_deps_csv - cargo feature
+    // names ([A-Za-z0-9._-]), the mem-only token, no empty entries.
+    if let Some(d) = &req.deps {
+        for tok in d.split(',') {
+            let tok = tok.trim();
+            if tok.is_empty() {
+                return Err("deps: empty entry (remove stray commas)".into());
+            }
+            if tok.len() > 64
+                || !tok.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-')
+            {
+                return Err(format!("deps: '{}' is not a valid cargo feature name ([A-Za-z0-9._-])", tok));
+            }
+        }
+    }
+    // deps_preload: id@version entries, same rules as the CLI's
+    // parse_preload_spec (ids become depot path components).
+    if let Some(p) = &req.deps_preload {
+        for entry in p.split(',') {
+            let entry = entry.trim();
+            if entry.is_empty() {
+                return Err("deps_preload: empty entry (remove stray commas)".into());
+            }
+            let (id, ver) = entry.split_once('@')
+                .ok_or_else(|| format!("deps_preload: '{}' must be id@version", entry))?;
+            if id.is_empty() || id.len() > 64
+                || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-')
+            {
+                return Err(format!("deps_preload: invalid id '{}' (expected [A-Za-z0-9._-])", id));
+            }
+            if ver.is_empty() || ver.len() > 64
+                || ver.chars().any(|c| c.is_control() || c == '/' || c == '\\' || c == '@')
+            {
+                return Err(format!("deps_preload: invalid version in '{}'", entry));
+            }
+        }
+    }
+    // deps_preload_dir is a server-side depot path the operator chooses
+    // (default: $RCM_DEPOT_DIR on the build host), so unlike certs_dir it
+    // is NOT confined to a repo subdirectory - control characters only.
+    if let Some(d) = &req.deps_preload_dir {
+        if d.is_empty() || d.len() > 512 || d.chars().any(|c| c.is_control()) {
+            return Err("deps_preload_dir must be a non-empty path (<=512 chars, no control characters)".into());
+        }
+    }
+    // dep_abi: strict numeric x.y.z triplet, same as the CLI.
+    if let Some(a) = &req.dep_abi {
+        let parts: Vec<&str> = a.split('.').collect();
+        if parts.len() != 3
+            || parts.iter().any(|p| p.is_empty() || p.len() > 5
+                || !p.chars().all(|c| c.is_ascii_digit()))
+        {
+            return Err(format!("dep_abi '{}' is not an x.y.z version", a));
+        }
+    }
     check_valid_parents(&req.valid_parents)?;
     // Egress proxy: credentials require a URL, and the URL needs an
     // explicit scheme (the ProxyConfig.url form the agent expects).
@@ -541,6 +670,9 @@ pub fn build_args(req: &BuildRequest) -> Vec<String> {
         "--bloat".into(),      req.bloat.to_string(),
         "--days".into(),       req.days.to_string(),
     ];
+    // Cross-target override: replaces the --platform-derived Rust target
+    // triple (ARM / 32-bit musl triples etc.).
+    if let Some(t) = &req.target { args.extend(["--target".into(), t.clone()]); }
     // Signing tri-state: explicit true -> --sign, explicit false ->
     // --no-sign, absent -> builder auto-decides from cert availability.
     // The sign extras are forwarded whenever present (sign_cert alone is
@@ -557,6 +689,16 @@ pub fn build_args(req: &BuildRequest) -> Vec<String> {
     if let Some(u) = &req.sign_url  { args.extend(["--sign-url".into(),  u.clone()]); }
     if let Some(n) = &req.sign_cn   { args.extend(["--sign-cn".into(),   n.clone()]); }
     if req.allow_vm { args.push("--allow-vm".into()); }
+    // Baked self-defense policy: self-delete opt-in, sandbox trip policy
+    // and the decoy message. --allow-vm still wins over --sandbox-policy
+    // agent-side (policy forced to ignore), same as the CLI.
+    if req.self_delete_on_detection { args.push("--self-delete-on-detection".into()); }
+    if let Some(p) = &req.sandbox_policy {
+        args.extend(["--sandbox-policy".into(), p.clone()]);
+    }
+    if let Some(m) = &req.decoy_message {
+        args.extend(["--decoy-message".into(), m.clone()]);
+    }
     if !req.valid_parents.trim().is_empty() {
         args.extend(["--valid-parents".into(), req.valid_parents.clone()]);
     }
@@ -669,6 +811,28 @@ pub fn build_args(req: &BuildRequest) -> Vec<String> {
     if let Some(v) = &req.pe_product_version { args.extend(["--pe-product-version".into(), v.clone()]); }
     // ELF customization
     if let Some(v) = &req.elf_comment        { args.extend(["--elf-comment".into(),        v.clone()]); }
+    // Modular dependency packaging / compile profile. --full selects the
+    // all-groups build (default is the skeleton); --skeleton is a
+    // deprecated no-op forwarded for CLI parity; --ci-profile trades
+    // compile time for LTO on the agent step (CI use only).
+    if req.full { args.push("--full".into()); }
+    if req.skeleton { args.push("--skeleton".into()); }
+    if req.ci_profile { args.push("--ci-profile".into()); }
+    if req.console { args.push("--console".into()); }
+    if let Some(d) = &req.deps {
+        args.extend(["--deps".into(), d.clone()]);
+    }
+    if let Some(p) = &req.deps_preload {
+        args.extend(["--deps-preload".into(), p.clone()]);
+    }
+    if let Some(d) = &req.deps_preload_dir {
+        args.extend(["--deps-preload-dir".into(), d.clone()]);
+    }
+    if let Some(a) = &req.dep_abi {
+        args.extend(["--dep-abi".into(), a.clone()]);
+    }
+    // Toolchain escape hatch: throwaway dev builds on stable Rust only.
+    if req.allow_stable_leak { args.push("--allow-stable-leak".into()); }
     args
 }
 
@@ -712,6 +876,30 @@ pub async fn start_build(
         prune_jobs(&mut jobs);
     }
 
+    // Egress proxy caveat: only the HTTP(S) polling transport honors
+    // proxy_url (via CONNECT). Raw TLS/TCP/named-pipe transports connect
+    // directly and would silently ignore the proxy.
+    if req.proxy_url.is_some() && !matches!(req.transport.as_str(), "http" | "https") {
+        let msg = format!(
+            "[!] proxy_url '{}' with transport={}: only the http/https transports route              through an egress proxy (HTTP CONNECT). This transport ignores the proxy and              connects directly.",
+            req.proxy_url.clone().unwrap_or_default(), req.transport);
+        if let Ok(mut g) = state.build_jobs.lock() {
+            if let Some(j) = g.get_mut(&job_id) { j.log.push(msg); }
+        }
+    }
+
+    // Surface the SNI-override caveat before the (expensive) build starts:
+    // rustls verifies the presented certificate against this name, so a
+    // mismatched override fails the handshake at the agent, not here.
+    if let Some(sni) = &req.sni_override {
+        let msg = format!(
+            "[!] SNI override '{}' with transport={}: the agent verifies the server              certificate against this name. If it does not match the certificate SAN,              every connection fails at the TLS handshake (rcm pins its own CA).",
+            sni, req.transport);
+        if let Ok(mut g) = state.build_jobs.lock() {
+            if let Some(j) = g.get_mut(&job_id) { j.log.push(msg); }
+        }
+    }
+
     if let Ok(conn) = state.db.get() {
         crate::database::audit_log(
             &conn, operator.id, &operator.username, "builder_start", None,
@@ -723,6 +911,7 @@ pub async fn start_build(
     let jobs_arc = state.build_jobs.clone();
     let payload_links = state.payload_links.clone();
     let jid      = job_id.clone();
+    let built_by = operator.username.clone();
 
     tokio::spawn(async move {
         // ── Materialize base64 uploads into a per-job temp dir ─────────
@@ -1006,6 +1195,39 @@ pub async fn start_build(
             }
         }
 
+        // Persistent build registry: append one JSONL record per successful
+        // build (data/builds/builds.jsonl) so the Builds page lists it with
+        // a working download URL across server restarts. Keyed by the
+        // builder's internal build id, falling back to the job id when the
+        // "[*] Build ID:" line could not be harvested from the log.
+        if ok {
+            if let Some(ap) = &artifact_path {
+                let reg_id = build_id.clone().unwrap_or_else(|| jid.clone());
+                let mut rec = crate::builds_registry::BuildRecord::new(&reg_id, &built_by);
+                rec.platform  = req.platform.clone();
+                rec.transport = req.transport.clone();
+                rec.host      = req.host.clone();
+                rec.port      = req.port.clone();
+                rec.profile   = req.profile.clone();
+                rec.skeleton  = req.skeleton;
+                rec.full      = req.full;
+                rec.deps      = req.deps.as_deref().map(|d| {
+                    d.split(',').map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty()).collect()
+                }).unwrap_or_default();
+                let rec = crate::builds_registry::with_artifact(
+                    rec, std::path::Path::new(ap));
+                match crate::builds_registry::append_record(
+                    std::path::Path::new("."), &rec,
+                ) {
+                    Ok(()) => push(&jobs_arc, &jid,
+                        format!("[+] Registry:    {}", crate::builds_registry::BuildRecord::download_url(&reg_id))),
+                    Err(e) => push(&jobs_arc, &jid,
+                        format!("[!] Could not append build registry record: {}", e)),
+                }
+            }
+        }
+
         if timed_out {
             push(&jobs_arc, &jid, "[-] Build marked failed after timeout.".into());
         }
@@ -1097,9 +1319,13 @@ pub async fn list_jobs(
 /// won't work (no header) - that's intentional.
 pub async fn download_artifact(
     State(state): State<Arc<ApiContext>>,
-    Extension(_op): Extension<OperatorInfo>,
+    Extension(operator): Extension<OperatorInfo>,
     Path(job_id): Path<String>,
 ) -> Response {
+    // Compiled agents/shellcode are payloads - operator+ only (was: any role).
+    if !operator.can_execute() {
+        return (StatusCode::FORBIDDEN, Json(serde_json::json!({"error": "Insufficient permissions"}))).into_response();
+    }
     let (artifact_path, artifact_name) = {
         let jobs = state.build_jobs.lock().unwrap_or_else(|e| e.into_inner());
         match jobs.get(&job_id) {
@@ -1217,6 +1443,19 @@ mod tests {
             pe_file_version:    None,
             pe_product_version: None,
             elf_comment:        None,
+            target:             None,
+            self_delete_on_detection: false,
+            sandbox_policy:     None,
+            decoy_message:      None,
+            full:               false,
+            skeleton:           false,
+            ci_profile:         false,
+            console:            false,
+            deps:               None,
+            deps_preload:       None,
+            deps_preload_dir:   None,
+            dep_abi:            None,
+            allow_stable_leak:  false,
         }
     }
 
@@ -1917,7 +2156,9 @@ mod tests {
     #[test]
     fn serde_defaults_evasion_on() {
         let r = from_json(r#"{"host":"h","port":"p"}"#);
-        assert_eq!(r.sleep_mask, "ekko");
+        // Default sleep_mask is "none": ekko fatally exits the Windows
+        // agent at the first passive teardown (see common.rs default).
+        assert_eq!(r.sleep_mask, "none");
         assert!(r.indirect_syscalls, "indirect_syscalls should default true");
         assert!(r.stack_spoof,       "stack_spoof should default true");
         assert!(r.patch_amsi_etw,    "patch_amsi_etw should default true");
@@ -2675,6 +2916,134 @@ mod tests {
             let mut r = base_req();
             r.transport = t.into();
             assert!(validate_request(&r).is_ok(), "transport={t}");
+        }
+    }
+
+    // ── Cross-target override (--target) ──────────────────────────────
+
+    #[test]
+    fn args_target_forwarded_only_when_set() {
+        let mut r = base_req();
+        r.target = Some("aarch64-unknown-linux-musl".into());
+        assert!(has_pair(&build_args(&r), "--target", "aarch64-unknown-linux-musl"));
+        assert!(!build_args(&base_req()).iter().any(|x| x == "--target"));
+    }
+
+    #[test]
+    fn validate_target_charset() {
+        let mut r = base_req();
+        r.target = Some("armv7-unknown-linux-musleabihf".into());
+        assert!(validate_request(&r).is_ok());
+        for bad in ["", "a/b", "../x", "x y", &"a".repeat(65)] {
+            let mut r = base_req();
+            r.target = Some(bad.to_string());
+            assert!(validate_request(&r).is_err(), "target={bad:?}");
+        }
+    }
+
+    // ── Sandbox / self-defense policy ─────────────────────────────────
+
+    #[test]
+    fn args_selfdefense_forwarded() {
+        let mut r = base_req();
+        r.self_delete_on_detection = true;
+        r.sandbox_policy = Some("quiet-exit".into());
+        r.decoy_message = Some("missing library".into());
+        let a = build_args(&r);
+        assert!(a.iter().any(|x| x == "--self-delete-on-detection"));
+        assert!(has_pair(&a, "--sandbox-policy", "quiet-exit"));
+        assert!(has_pair(&a, "--decoy-message", "missing library"));
+        // Nothing forwarded when unset.
+        let a = build_args(&base_req());
+        assert!(!a.iter().any(|x| x == "--self-delete-on-detection"
+            || x == "--sandbox-policy" || x == "--decoy-message"));
+    }
+
+    #[test]
+    fn validate_sandbox_policy_values() {
+        for ok in ["decoy", "quiet-exit", "self-remove", "ignore"] {
+            let mut r = base_req();
+            r.sandbox_policy = Some(ok.into());
+            assert!(validate_request(&r).is_ok(), "sandbox_policy={ok}");
+        }
+        let mut r = base_req();
+        r.sandbox_policy = Some("explode".into());
+        assert!(validate_request(&r).is_err());
+    }
+
+    #[test]
+    fn validate_decoy_message_bounds() {
+        let mut r = base_req();
+        r.decoy_message = Some("x".repeat(257));
+        assert!(validate_request(&r).is_err());
+        let mut r = base_req();
+        r.decoy_message = Some("bad\u{0007}".into());
+        assert!(validate_request(&r).is_err());
+    }
+
+    // ── Modular dependency packaging (--full/--deps/...) ──────────────
+
+    #[test]
+    fn args_deps_packaging_forwarded() {
+        let mut r = base_req();
+        r.full = true;
+        r.skeleton = true;
+        r.ci_profile = true;
+        r.allow_stable_leak = true;
+        r.deps = Some("ps,mem-only".into());
+        r.deps_preload = Some("keyring@1.2.0".into());
+        r.deps_preload_dir = Some("/srv/depot".into());
+        r.dep_abi = Some("1.2.3".into());
+        let a = build_args(&r);
+        assert!(a.iter().any(|x| x == "--full"));
+        assert!(a.iter().any(|x| x == "--skeleton"));
+        assert!(a.iter().any(|x| x == "--ci-profile"));
+        assert!(a.iter().any(|x| x == "--allow-stable-leak"));
+        assert!(has_pair(&a, "--deps", "ps,mem-only"));
+        assert!(has_pair(&a, "--deps-preload", "keyring@1.2.0"));
+        assert!(has_pair(&a, "--deps-preload-dir", "/srv/depot"));
+        assert!(has_pair(&a, "--dep-abi", "1.2.3"));
+        // Nothing forwarded on the baseline request.
+        let a = build_args(&base_req());
+        for f in ["--full", "--skeleton", "--ci-profile", "--allow-stable-leak",
+                  "--deps", "--deps-preload", "--deps-preload-dir", "--dep-abi"] {
+            assert!(!a.iter().any(|x| x == f), "unexpected {f}");
+        }
+    }
+
+    #[test]
+    fn validate_deps_tokens() {
+        let mut r = base_req();
+        r.deps = Some("ps,cred-native,dep-media,mem-only".into());
+        assert!(validate_request(&r).is_ok());
+        for bad in ["ps,,media", "bad tok", "a/b"] {
+            let mut r = base_req();
+            r.deps = Some(bad.into());
+            assert!(validate_request(&r).is_err(), "deps={bad:?}");
+        }
+    }
+
+    #[test]
+    fn validate_deps_preload_spec() {
+        let mut r = base_req();
+        r.deps_preload = Some("keyring@1.2.0,proc-hide@0.3".into());
+        assert!(validate_request(&r).is_ok());
+        for bad in ["noatsign", "id@bad/ver", "id@"] {
+            let mut r = base_req();
+            r.deps_preload = Some(bad.into());
+            assert!(validate_request(&r).is_err(), "deps_preload={bad:?}");
+        }
+    }
+
+    #[test]
+    fn validate_dep_abi_triplet() {
+        let mut r = base_req();
+        r.dep_abi = Some("1.0.0".into());
+        assert!(validate_request(&r).is_ok());
+        for bad in ["1.0", "1.0.0.0", "1.x.0", ""] {
+            let mut r = base_req();
+            r.dep_abi = Some(bad.into());
+            assert!(validate_request(&r).is_err(), "dep_abi={bad:?}");
         }
     }
 }

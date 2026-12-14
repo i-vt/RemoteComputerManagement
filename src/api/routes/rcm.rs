@@ -3,19 +3,19 @@
 // Operator-facing RCM package management (SPEC §5):
 //
 // GET /api/rcm/packages
-//   Enumerate the packages under downloads/*. A package root is a directory
-//   containing `.rcmtarget` OR any of fingerprint.RCM.xml / downloads/ /
-//   downloads.metadata/. Returns
-//   [{"name","sealed":bool,"generations":n,"size_bytes":n}].
+// Enumerate the packages under downloads/*. A package root is a directory
+// containing `.rcmtarget` OR any of fingerprint.RCM.xml / downloads/ /
+// downloads.metadata/. Returns
+// [{"name","sealed":bool,"generations":n,"size_bytes":n}].
 //
 // POST /api/rcm/seal body {"name":"<RootFolder>"}
-//   Seal the package (Sec 17.2 manifest + PACKAGE custody event).
-//   -> {"manifest":"<manifest file name>","generation":n};
-//   404 if the package is unknown, 500 with a message on seal errors.
+// Seal the package (Sec 17.2 manifest + PACKAGE custody event).
+// -> {"manifest":"<manifest file name>","generation":n};
+// 404 if the package is unknown, 500 with a message on seal errors.
 //
 // POST /api/rcm/verify body {"name":"<RootFolder>"}
-//   Verify the latest manifest generation (REQ-17.2.4).
-//   -> {"mismatches":[...]}  (empty = OK); 404 unknown, 500 on error.
+// Verify the latest manifest generation .
+// -> {"mismatches":[...]} (empty = OK); 404 unknown, 500 on error.
 //
 // All routes are registered behind the API auth middleware (never public).
 
@@ -118,7 +118,14 @@ fn open_package(name: &str) -> Result<Arc<PackageManager>, Response> {
 // ── handlers ──────────────────────────────────────────────────────────────────
 
 /// GET /api/rcm/packages
-pub async fn list_packages(State(_state): State<Arc<ApiContext>>) -> impl IntoResponse {
+pub async fn list_packages(
+    State(_state): State<Arc<ApiContext>>,
+    Extension(operator): Extension<OperatorInfo>,
+) -> Response {
+    // Package names/sizes reveal the operation footprint - operator+ like loot.
+    if !operator.can_execute() {
+        return (StatusCode::FORBIDDEN, Json(serde_json::json!({"error": "Insufficient permissions"}))).into_response();
+    }
     let packages = tokio::task::spawn_blocking(|| {
         let mut out: Vec<serde_json::Value> = Vec::new();
         let base = Path::new(crate::config::config().rcm.storage_base.as_str());
@@ -151,7 +158,7 @@ pub async fn list_packages(State(_state): State<Arc<ApiContext>>) -> impl IntoRe
     .await
     .unwrap_or_default();
 
-    Json(packages)
+    (StatusCode::OK, Json(packages)).into_response()
 }
 
 /// POST /api/rcm/seal
@@ -199,8 +206,14 @@ pub async fn verify_package(
     }
     let result = tokio::task::spawn_blocking(move || {
         let pkg = open_package(&body.name)?;
-        pkg.verify()
-            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response())
+        let mismatches = pkg
+            .verify()
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response())?;
+        // The custody chain was write-only until now - verify it too so a
+        // tampered chain fails this endpoint instead of passing silently.
+        crate::rcm::custody::verify_chain(pkg.root())
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response())?;
+        Ok(mismatches)
     })
     .await;
 

@@ -56,6 +56,10 @@ fn http_session(id: u32) -> Session {
         last_seen: Arc::new(std::sync::atomic::AtomicI64::new(0)),
         interfaces: Vec::new(),
         hibernation_mode: false,
+        dep_abi: String::new(),
+        platform: String::new(),
+        capabilities: Vec::new(),
+        cached_deps: Vec::new(),
     }
 }
 

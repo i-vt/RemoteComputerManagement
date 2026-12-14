@@ -5,7 +5,7 @@ print_log("Starting Linux Persistence Routine...");
 // 1. Locate Self
 // We use /proc/self/exe to find where the client binary is currently running
 let self_path = exec_os("readlink -f /proc/self/exe");
-self_path = self_path.trim(); // Remove newlines
+self_path.trim(); // Remove newlines (rhai 1.24 trim mutates, returns ())
 
 if self_path.len() < 2 {
     return "Error: Could not determine current executable path.";

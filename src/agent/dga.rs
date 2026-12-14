@@ -9,18 +9,18 @@
 //
 // Algorithm
 // ─────────
-//   1. Mix: FNV-1a over seed ‖ window ‖ index (20 bytes -> u64)
-//   2. Syllables: extract 2-4 syllables (CV or CVC pattern)
-//      from consecutive 3-byte slices of the hash chain.
-//   3. TLD: high 8 bits of hash -> index into tld list.
+// 1. Mix: FNV-1a over seed ‖ window ‖ index (20 bytes -> u64)
+// 2. Syllables: extract 2-4 syllables (CV or CVC pattern)
+// from consecutive 3-byte slices of the hash chain.
+// 3. TLD: high 8 bits of hash -> index into tld list.
 //
 // Properties
 // ──────────
-//   • Deterministic - same inputs always yield the same domain.
-//   • Seed-isolated - different seeds produce statistically independent sets.
-//   • Window-rotated - the list rolls every `window_secs` seconds (default 1 day).
-//   • No external deps - pure Rust, no RNG state.
-//   • No crypto - deliberately fast; security comes from seed secrecy.
+// • Deterministic - same inputs always yield the same domain.
+// • Seed-isolated - different seeds produce statistically independent sets.
+// • Window-rotated - the list rolls every `window_secs` seconds (default 1 day).
+// • No external deps - pure Rust, no RNG state.
+// • No crypto - deliberately fast; security comes from seed secrecy.
 
 use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -100,10 +100,10 @@ pub fn current_window(window_secs: u64) -> u64 {
 /// Generate a single domain for `(seed, window, index)`.
 ///
 /// # Arguments
-/// * `seed`   - Per-campaign secret embedded in the agent at build time.
+/// * `seed` - Per-campaign secret embedded in the agent at build time.
 /// * `window` - Time bucket (use `current_window` or a fixed value for tests).
-/// * `index`  - Ordinal within the window's domain set (0-based).
-/// * `tlds`   - Slice of TLD strings, e.g. `&["com", "net", "org"]`.
+/// * `index` - Ordinal within the window's domain set (0-based).
+/// * `tlds` - Slice of TLD strings, e.g. `&["com", "net", "org"]`.
 ///
 /// # Returns
 /// A lowercase hostname like `"bekal.com"` or `"torinvex.net"`.

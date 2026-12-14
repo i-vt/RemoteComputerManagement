@@ -190,7 +190,34 @@ fn http_post_classification_tries_pivot_frame_before_command_response() {
     match parse_http_outbound(&body).unwrap() {
         HttpOutboundItem::Pivot(parsed) => assert_eq!(parsed.source, 42),
         HttpOutboundItem::Result(_) => panic!("pivot frame classified as command response"),
+        HttpOutboundItem::DepEvent(_) => panic!("pivot frame classified as dep event"),
     }
+}
+
+#[test]
+fn http_post_classification_recognizes_dep_event_objects() {
+    // F1 dep ledger events are named JSON objects on the outbound channel;
+    // they must classify as DepEvent, never as a command response.
+    let ev = rcm::common::DepEvent {
+        r#type: "dep_event".into(),
+        id: "shot".into(),
+        version: "1.0.0".into(),
+        event: "installed".into(),
+        sha256: "aa".repeat(32),
+    };
+    let body = serde_json::to_vec(&ev).unwrap();
+    match parse_http_outbound(&body).unwrap() {
+        HttpOutboundItem::DepEvent(parsed) => {
+            assert_eq!(parsed.id, "shot");
+            assert_eq!(parsed.event, "installed");
+        }
+        _ => panic!("dep event misclassified"),
+    }
+    // A wrong-type object is not a dep event.
+    let mut wrong = ev;
+    wrong.r#type = "something_else".into();
+    let body = serde_json::to_vec(&wrong).unwrap();
+    assert!(parse_http_outbound(&body).is_none());
 }
 
 #[test]

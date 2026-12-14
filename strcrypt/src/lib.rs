@@ -7,13 +7,13 @@
 // runtime by strcrypt_rt::decrypt in the main crate.
 //
 // Per-string rotating key schedule:
-//   master = SHA256(shard1 || shard2 || shard3 || shard4)
-//            where the shards are the hex-decoded RCM_STRCRYPT_S1..S4
-//            env vars emitted by build.rs (fresh every build)
-//   nonce  = 32 random bytes, fresh per macro invocation
-//   iv     = 12 random bytes, fresh per macro invocation
-//   skey   = SHA256(master || nonce)
-//   ct,tag = AES-256-GCM(skey, iv) over the literal bytes
+// master = SHA256(shard1 || shard2 || shard3 || shard4)
+// where the shards are the hex-decoded RCM_STRCRYPT_S1..S4
+// env vars emitted by build.rs (fresh every build)
+// nonce = 32 random bytes, fresh per macro invocation
+// iv = 12 random bytes, fresh per macro invocation
+// skey = SHA256(master || nonce)
+// ct,tag = AES-256-GCM(skey, iv) over the literal bytes
 //
 // Because the nonce rotates per string, identical plaintexts encrypt to
 // unrelated records and no single static key protects more than one
@@ -97,7 +97,16 @@ fn expand(lit: &syn::LitStr) -> Result<proc_macro2::TokenStream, String> {
     let ct_lit = proc_macro2::Literal::byte_string(ct);
 
     Ok(quote! {
-        strcrypt_rt::decrypt(#nonce_lit, #iv_lit, #tag_lit, #ct_lit)
+        // Per-expansion static cell: the first call pays the AES-GCM open,
+        // later calls serve the cached plaintext. The cell registers with
+        // the sleep vault (strcrypt_rt::seal_cache), which encrypts every
+        // cached string in place while the agent sleeps; the returned
+        // String is an independent clone, so call-site semantics are
+        // unchanged.
+        {
+            static RCM_STRCELL: ::std::sync::OnceLock<String> = ::std::sync::OnceLock::new();
+            strcrypt_rt::decrypt_cached(&RCM_STRCELL, #nonce_lit, #iv_lit, #tag_lit, #ct_lit).to_string()
+        }
     })
 }
 

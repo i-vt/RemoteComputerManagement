@@ -11,7 +11,7 @@ print_log("Target: " + target_dir);
 print_log("Key: " + key);
 
 // Call Native Recursive Function
-// 
+//
 let result = internal_encrypt_recursive(target_dir, key);
 
 return result;

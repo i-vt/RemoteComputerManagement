@@ -1,9 +1,9 @@
 // panel/js/recon.js - Auto-recon manager
 //
 // Three entry types, stored as plain strings with conventions:
-//   "shell whoami"          -> command sent to agent (prefix normalised server-side)
-//   "module:recon"          -> Rhai script run server-side on session connect
-//   "ext:load <b64> [args]" -> Rhai script pushed to agent as ext:load command
+// "shell whoami" -> command sent to agent (prefix normalised server-side)
+// "module:recon" -> Rhai script run server-side on session connect
+// "ext:load <b64> [args]" -> Rhai script pushed to agent as ext:load command
 //
 // The server's normalise_recon_cmd() auto-prepends "shell " for OS commands.
 

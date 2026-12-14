@@ -64,7 +64,7 @@ window.ProcView = {
         const procs = [];
 
         if (isWin) {
-            // tasklist /fo csv /nh ->  "Image Name","PID","Session Name",...
+            // tasklist /fo csv /nh -> "Image Name","PID","Session Name",...
             for (const line of lines) {
                 const cols = line.split('","').map(c => c.replace(/^"|"$/g, ''));
                 if (cols.length >= 2) {
@@ -72,7 +72,7 @@ window.ProcView = {
                 }
             }
         } else {
-            // ps -eo pid,comm --no-headers ->  "  123 nginx"
+            // ps -eo pid,comm --no-headers -> " 123 nginx"
             for (const line of lines) {
                 const parts = line.trim().split(/\s+/);
                 if (parts.length >= 2) {

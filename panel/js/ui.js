@@ -544,8 +544,8 @@ window.UI = {
 // Tracks which evasion techniques have been applied to each session.
 // State is persisted in localStorage so it survives page refresh.
 // Updated in two ways:
-//   1. setFlag() called by the terminal when an evasion command is sent
-//   2. initFromHistory() called once on page load, scans command history
+// 1. setFlag() called by the terminal when an evasion command is sent
+// 2. initFromHistory() called once on page load, scans command history
 
 window.EvasionFlags = {
 

@@ -10,7 +10,7 @@ use super::paths;
 use super::xml;
 
 /// Optional agent-supplied metadata for one collected file. `None` fields
-/// render as the literal `NONE` (REQ-4.3.1), except `group`, which is
+/// render as the literal `NONE` , except `group`, which is
 /// omitted entirely when absent (REQ-4.3.2 / Table 2 "Conditional").
 pub struct FileMeta {
     pub name: String,                   // original filename (verbatim case)
@@ -18,6 +18,11 @@ pub struct FileMeta {
     pub size: u64,
     pub md5: String,                    // lowercase hex
     pub sha256: String,                 // lowercase hex
+    /// Extra integrity hashes from config crypto.file_hash_algorithms
+    /// (beyond the fixed Table 2 md5/sha256 pair), rendered after `group`
+    /// as `<hash type="...">` elements in the configured order. Empty with
+    /// the default config.
+    pub extra_hashes: Vec<(String, String)>,
     pub modified: Option<String>,       // canonical ts; None -> literal NONE
     pub accessed: Option<String>,
     pub created: Option<String>,
@@ -59,6 +64,16 @@ pub fn render_file_meta(m: &FileMeta, action_ts: &str) -> String {
     if let Some(g) = &m.group {
         kv!("group", g.clone());
     }
+    // Configured extra hashes (crypto.file_hash_algorithms beyond the
+    //
+    // order above is never disturbed.
+    for (alg, val) in &m.extra_hashes {
+        el.push_str(&format!(
+            "    <hash type=\"{}\">{}</hash>\n",
+            xml::xml_escape(alg),
+            xml::xml_escape(val)
+        ));
+    }
     el.push_str("  </file>\n");
     xml::xml_doc(&el, action_ts)
 }
@@ -96,6 +111,7 @@ mod tests {
             md5: "2cad20c19a8eb9bb11a9f76527aec9bc".into(),
             sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
                 .into(),
+            extra_hashes: Vec::new(),
             modified: Some("2019-10-16T12:11:21.1230000Z".into()),
             accessed: None,
             created: None,
@@ -121,7 +137,7 @@ mod tests {
             assert!(pos > last, "{} out of order", k);
             last = pos;
         }
-        // Absent times -> literal NONE; group omitted entirely (REQ-4.3.2).
+        // Absent times -> literal NONE; group omitted entirely .
         assert!(doc.contains("<accessedtime>NONE</accessedtime>"));
         assert!(doc.contains("<createdtime>NONE</createdtime>"));
         assert!(!doc.contains("<group>"));
@@ -136,6 +152,23 @@ mod tests {
         let doc = render_file_meta(&m, "2026-01-06T08:11:00.1232010Z");
         assert!(doc.contains("<group>staff</group>"));
         assert!(doc.find("<owner>").unwrap() < doc.find("<group>").unwrap());
+    }
+
+    #[test]
+    fn extra_hashes_trail_the_fixed_table2_keys_in_order() {
+        let mut m = sample_meta();
+        m.group = Some("staff".into());
+        m.extra_hashes = vec![
+            ("sha1".into(), "da39a3ee5e6b4b0d3255bfef95601890afd80709".into()),
+            ("whirlpool".into(), "00".into()),
+        ];
+        let doc = render_file_meta(&m, "2026-01-06T08:11:00.1232010Z");
+        // Extras keep the configured order and follow the Table 2 keys.
+        let sha256_pos = doc.find("<hash type=\"sha256\">").unwrap();
+        let sha1_pos = doc.find("<hash type=\"sha1\">").unwrap();
+        let wp_pos = doc.find("<hash type=\"whirlpool\">").unwrap();
+        assert!(sha256_pos < sha1_pos && sha1_pos < wp_pos);
+        assert!(doc.find("<group>").unwrap() < sha1_pos);
     }
 
     #[test]

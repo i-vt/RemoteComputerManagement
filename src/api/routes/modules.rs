@@ -274,27 +274,36 @@ pub async fn deploy_extension(
     let mut command_str = format!("ext:load {}", b64_script);
 
     if let Some(Json(p)) = payload {
-        // The ext:load wire format splits arguments on whitespace agent-side,
-        // so a spaced argument cannot be represented. Reject it explicitly
-        // instead of silently dropping it.
-        if let Some(bad) = p.args.iter().find(|a| a.contains(' ')) {
-            return (StatusCode::UNPROCESSABLE_ENTITY, Json(serde_json::json!({
-                "error": format!("Argument '{}' contains a space, which the ext:load format cannot carry", bad)
-            }))).into_response();
-        }
-        for arg in p.args {
-            command_str.push(' ');
-            command_str.push_str(&arg);
-        }
+        // Pack arguments as ONE base64-encoded JSON array: the ext:load wire
+        // format splits on whitespace agent-side, so spaced arguments cannot
+        // be represented positionally. Agents with the packed-args decoder
+        // (handle_extension_bg) unpack them; the packing is unambiguous
+        // because a packed payload is never valid as a literal argument set.
+        let packed = BASE64.encode(serde_json::to_string(&p.args).unwrap_or_default());
+        command_str.push(' ');
+        command_str.push_str(&packed);
     }
 
     let sessions = &state.sessions;
     if let Some(session) = sessions.get(&id) {
-        if try_send_session_command(id, &session.tx, command_str, None) {
-            return (StatusCode::OK, Json(serde_json::json!({
-                "status": "queued",
-                "message": format!("Extension '{}' sent to Client #{}", filename, id)
-            }))).into_response();
+        // Return the request_id so callers can poll
+        // GET /api/hosts/:id/output/:request_id for the extension result -
+        // previously the id was dropped and extension output was unreachable.
+        let (cb_tx, cb_rx) = tokio::sync::oneshot::channel::<u64>();
+        if try_send_session_command(id, &session.tx, command_str, Some(cb_tx)) {
+            match tokio::time::timeout(std::time::Duration::from_secs(30), cb_rx).await {
+                Ok(Ok(req_id)) => return (StatusCode::OK, Json(serde_json::json!({
+                    "status": "queued",
+                    "message": format!("Extension '{}' sent to Client #{}", filename, id),
+                    "request_id": req_id
+                }))).into_response(),
+                Ok(Err(_)) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({
+                    "error": "Callback dropped"
+                }))).into_response(),
+                Err(_) => return (StatusCode::GATEWAY_TIMEOUT, Json(serde_json::json!({
+                    "error": "Extension load callback timed out (30s)"
+                }))).into_response(),
+            }
         }
         return (StatusCode::SERVICE_UNAVAILABLE, Json(serde_json::json!({
             "error": "Session command queue is full or closed"

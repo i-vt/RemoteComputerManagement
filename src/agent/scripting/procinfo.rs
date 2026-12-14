@@ -46,7 +46,8 @@ pub fn register(engine: &mut Engine) {
         }
         #[cfg(target_os = "windows")]
         unsafe {
-            use super::win_ffi::{win_ext::*, proc_ext::*};
+            use super::win_ffi::proc_ext::{QueryFullProcessImageNameW, wstr_to_string};
+            use super::win_ffi::win_ext::{CloseHandle, GetLastError, OpenProcess};
             let h = OpenProcess(crate::config::config().ffi_windows.process_all_access, 0, pid);
             if h.is_null() { return format!("{}{})", aes_str!("Error: OpenProcess failed ("), GetLastError()); }
             let mut buf  = [0u16; 1024];

@@ -71,26 +71,39 @@ pub(crate) fn handle_syscall_check() -> DispatchResult {
     DispatchResult::Reply(lines.join("\n"), String::new(), 0, AgentAction::None)
 }
 
-// ── AES-256-GCM heap encryption (upgrade from XOR) ────────────────────
+// ── AES-256 string vault seal/open (operator window) ────────────────
 //
 // Commands:
-//   evasion:encrypt_heap_aes - generates a fresh key+nonce, encrypts the
-//     process heap with AES-256-GCM in stream-cipher mode, and stores the
-//     key material in a module-level Mutex for the paired decrypt command.
+// evasion:encrypt_heap_aes - generates a fresh key+nonce, seals the
+// string vault IN PLACE, holds the seal for a bounded operator
+// inspection window, then reopens automatically and reports how many
+// cached strings were protected. The key material is kept in a
+// module-level Mutex so the paired decrypt command can reopen early.
 //
-//   evasion:decrypt_heap_aes - retrieves the stored key+nonce and decrypts.
+// evasion:decrypt_heap_aes - retrieves the stored key+nonce and opens
+// the vault immediately (skipping the rest of the window).
 //
-// The same CTR self-inverse property means encrypt and decrypt are the
-// same operation under the same key+nonce.
+// Both commands operate on the strcrypt string vault (see
+// strcrypt_rt::seal_cache): every cached plaintext string is AES-256
+// encrypted IN PLACE. This replaces the historical process-heap walk,
+// which killed or wedged the agent whenever it raced the multi-threaded
+// Tokio runtime.
 //
-// SAFE USE: suspend_other_threads / resume_threads are called around the
-// heap walk so no other thread can modify allocator metadata during encryption.
-// Do NOT invoke these commands while active I/O or live Tokio tasks depend
-// on heap allocations they hold - prefer quiescent periods between tasks.
+// CRITICAL: the vault may NEVER stay sealed after a handler returns.
+// While sealed, every aes_str! use in every thread spins on the SEALED
+// barrier, so the ack reply and all subsequent commands would deadlock
+// (the sleep mask is safe only because it opens the vault in the same
+// breath as the seal). That is why encrypt_heap_aes reopens after a
+// bounded window instead of staying sealed until the decrypt command.
 
 use std::sync::Mutex;
 
 static HEAP_AES_STATE: Mutex<Option<([u8; 32], [u8; 12])>> = Mutex::new(None);
+
+/// How long encrypt_heap_aes holds the seal before reopening. Bounded so
+/// an operator gets a real memory-scan window while the agent is dormant,
+/// but the agent can never deadlock if the paired decrypt never arrives.
+const VAULT_SEAL_WINDOW: std::time::Duration = std::time::Duration::from_secs(15);
 
 pub(crate) fn handle_encrypt_heap_aes() -> DispatchResult {
     use rand::{rngs::OsRng, RngCore};
@@ -101,34 +114,61 @@ pub(crate) fn handle_encrypt_heap_aes() -> DispatchResult {
     OsRng.fill_bytes(&mut key);
     OsRng.fill_bytes(&mut nonce);
 
-    let handles = crate::agent::evasion::suspend_other_threads();
-    let result  = crate::agent::evasion::encrypt_heap_aes256gcm(&key, &nonce);
-    crate::agent::evasion::resume_threads(handles);
+    let n = crate::strcrypt_rt::seal_cache(&key, &nonce);
 
-    match result {
-        Ok(n) => {
-            // Store key material for the paired decrypt command.
-            if let Ok(mut guard) = HEAP_AES_STATE.lock() {
-                *guard = Some((key, nonce));
-            } else {
-                // Lock poisoned - zeroize and bail so we don't leave the
-                // heap encrypted without a stored key.
-                key.zeroize();
-                nonce.zeroize();
-                return DispatchResult::Reply(
-                    String::new(),
-                    aes_str!("key store mutex poisoned; heap encrypted but decrypt key lost"),
-                    1,
-                    AgentAction::None,
-                );
-            }
-            DispatchResult::Reply(
-                format!("{} {} {}", aes_str!("[+] AES-256-GCM heap:"), n, aes_str!("blocks encrypted")),
-                String::new(), 0, AgentAction::None,
-            )
-        }
-        Err(e) => DispatchResult::Reply(String::new(), format!("[-] {}", e), 1, AgentAction::None),
+    // Store key material for the paired decrypt command. The mutex is
+    // ALSO the reopen serializer: whoever clears the slot performs the
+    // one allowed open_cache for this seal (see below).
+    let stored = if let Ok(mut guard) = HEAP_AES_STATE.lock() {
+        *guard = Some((key, nonce));
+        true
+    } else {
+        false
+    };
+    if !stored {
+        // Lock poisoned - reopen immediately so we don't leave the vault
+        // sealed without a stored key (a sealed vault deadlocks the ack).
+        let _ = crate::strcrypt_rt::open_cache(&key, &nonce);
+        key.zeroize();
+        nonce.zeroize();
+        return DispatchResult::Reply(
+            String::new(),
+            aes_str!("key store mutex poisoned; vault re-opened"),
+            1,
+            AgentAction::None,
+        );
     }
+
+    // Hold the seal for the operator inspection window. While sealed the
+    // agent is deliberately dormant: every aes_str! use spins on the
+    // barrier, so no command can be dispatched until we reopen.
+    std::thread::sleep(VAULT_SEAL_WINDOW);
+
+    // Reopen ONLY if the paired decrypt command hasn't already done it:
+    // the slot still holding our key means the vault is still sealed with
+    // our material. Holding the mutex across open_cache serializes
+    // against handle_decrypt_heap_aes.
+    if let Ok(mut guard) = HEAP_AES_STATE.lock() {
+        if guard.as_ref().map(|(k, n2)| *k == key && *n2 == nonce).unwrap_or(false) {
+            let _ = crate::strcrypt_rt::open_cache(&key, &nonce);
+            *guard = None;
+        }
+    }
+
+    key.zeroize();
+    nonce.zeroize();
+
+    DispatchResult::Reply(
+        format!(
+            "{} {} {}{}{}",
+            aes_str!("[+] AES-256 string vault:"),
+            n,
+            aes_str!("cached strings sealed for "),
+            15,
+            aes_str!("s and restored"),
+        ),
+        String::new(), 0, AgentAction::None,
+    )
 }
 
 pub(crate) fn handle_decrypt_heap_aes() -> DispatchResult {
@@ -151,24 +191,33 @@ pub(crate) fn handle_decrypt_heap_aes() -> DispatchResult {
         ),
     };
 
-    let handles = crate::agent::evasion::suspend_other_threads();
-    let result  = crate::agent::evasion::decrypt_heap_aes256gcm(&key, &nonce);
-    crate::agent::evasion::resume_threads(handles);
+    // Serialize with encrypt_heap_aes's timed reopen: both sides hold
+    // HEAP_AES_STATE across open_cache, and whoever clears the slot did
+    // the one allowed open for this seal.
+    let n = if let Ok(mut guard) = HEAP_AES_STATE.lock() {
+        let opened = crate::strcrypt_rt::open_cache(&key, &nonce);
+        *guard = None;
+        opened
+    } else {
+        return DispatchResult::Reply(
+            String::new(),
+            aes_str!("key store mutex poisoned"),
+            1,
+            AgentAction::None,
+        );
+    };
 
-    // Zeroize key material after use; clear stored state.
+    // Zeroize key material after use.
     key.zeroize();
     nonce.zeroize();
     if let Ok(mut guard) = HEAP_AES_STATE.lock() {
         *guard = None;
     }
 
-    match result {
-        Ok(n) => DispatchResult::Reply(
-            format!("{} {} {}", aes_str!("[+] AES-256-GCM heap:"), n, aes_str!("blocks decrypted")),
-            String::new(), 0, AgentAction::None,
-        ),
-        Err(e) => DispatchResult::Reply(String::new(), format!("[-] {}", e), 1, AgentAction::None),
-    }
+    DispatchResult::Reply(
+        format!("{} {} {}", aes_str!("[+] AES-256 string vault:"), n, aes_str!("cached strings restored")),
+        String::new(), 0, AgentAction::None,
+    )
 }
 
 #[cfg(test)]

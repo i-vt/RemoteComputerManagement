@@ -4,9 +4,9 @@
 //
 // The output blob layout is:
 //
-//   ┌─────────────────────┬──────────────────┬─────────────┬───────────┐
-//   │ bootstrap (69 bytes)│ RDI loader stub │ raw DLL │ user data │
-//   └─────────────────────┴──────────────────┴─────────────┴───────────┘
+// ┌─────────────────────┬──────────────────┬─────────────┬───────────┐
+// │ bootstrap (69 bytes)│ RDI loader stub │ raw DLL │ user data │
+// └─────────────────────┴──────────────────┴─────────────┴───────────┘
 //
 // At runtime the bootstrap captures its own RIP, sets up the Win64
 // fastcall arguments the loader stub expects, aligns the stack, and calls
@@ -263,7 +263,7 @@ fn assemble_shellcode(stub: &[u8], dll: &[u8], opts: &ShellcodeOptions) -> Vec<u
     b.extend_from_slice(&[0xE8, 0x00, 0x00, 0x00, 0x00]);
 
     // Offset from the pop below to the DLL image:
-    //   remaining bootstrap bytes + loader stub
+    // remaining bootstrap bytes + loader stub
     let dll_offset = (BOOTSTRAP_SIZE_X64 - b.len() + stub.len()) as u32;
     let user_data_location = dll_offset + dll.len() as u32;
 

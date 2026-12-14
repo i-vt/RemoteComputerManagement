@@ -66,6 +66,12 @@ fn make_config(endpoints: Vec<FallbackEndpoint>, strategy: FallbackStrategy) -> 
         guard_hour_end: 0,
         guard_no_system: false,
         auto_pivot_port: None,
+        country: String::new(),
+        enroll_mode: String::new(),
+        dead_drop: None,
+        update_health_timeout_secs: 60,
+    sandbox_policy: None,
+    decoy_message: None,
     }
 }
 

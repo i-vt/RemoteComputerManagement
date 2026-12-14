@@ -113,7 +113,9 @@ impl ListenerManager {
             sni_override: None,
             alpn_protocols: vec![],
             hibernation_mode: false,
-            task_batch_size: 10,
+            // Server-side session config: the typed config supplies the
+            // check-in batch default (default 10).
+            task_batch_size: crate::config::config().agent.default_task_batch_size as usize,
             dga: None,
             valid_parents: Vec::new(),
             sleep_mask: "ekko".to_string(),
@@ -127,6 +129,13 @@ impl ListenerManager {
             guard_hour_end: 0,
             guard_no_system: false,
             auto_pivot_port: None,
+            country: String::new(),
+            enroll_mode: String::new(),
+            dead_drop: None,
+            update_health_timeout_secs: 60,
+            // Server-built configs never carry a builder-baked decoy override.
+            sandbox_policy: None,
+            decoy_message: None,
         };
 
         // HTTP(S) listeners use the HTTP C2 server instead of raw TCP

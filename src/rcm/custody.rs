@@ -1,6 +1,6 @@
 // ./src/rcm/custody.rs
 // Chain of custody (Section 17.3). custody.RCM.xml is append-only
-// (REQ-17.3.2): each append atomically rewrites the document with all prior
+//: each append atomically rewrites the document with all prior
 // <event> blocks preserved verbatim plus the new event. Tamper evidence
 // comes from the chainhash (Table 11): sha256 of the previous <event>
 // element (normalized by per-line surrounding-whitespace stripping,
@@ -15,6 +15,7 @@ use super::package::RcmError;
 use super::xml;
 
 pub enum CustodyAction {
+    Register,
     Collect,
     Package,
     Transfer,
@@ -26,6 +27,7 @@ pub enum CustodyAction {
 impl CustodyAction {
     pub fn as_str(&self) -> &'static str {
         match self {
+            CustodyAction::Register => "REGISTER",
             CustodyAction::Collect => "COLLECT",
             CustodyAction::Package => "PACKAGE",
             CustodyAction::Transfer => "TRANSFER",
@@ -297,6 +299,80 @@ pub fn append_event(
     xml::atomic_write(&path, xml::xml_doc(&data, &time).as_bytes())
 }
 
+/// Verify the hash chain of `root/custody.RCM.xml`: recompute every
+/// chainhash from the event contents and fail at the first broken link.
+/// A missing (or empty) chain verifies OK; a structurally damaged
+/// document is an error, never silently skipped.
+pub fn verify_chain(root: &Path) -> Result<(), RcmError> {
+    let path = root.join("custody.RCM.xml");
+    let existing = match std::fs::read_to_string(&path) {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.into()),
+    };
+    let (_, inner) = match custody_inner(&existing)? {
+        Some(v) => v,
+        None => return Ok(()),
+    };
+    let segs = parse_custody_inner(&inner)?;
+    let events: Vec<&str> = segs
+        .iter()
+        .filter_map(|s| match s {
+            CustodySeg::Event(b) => Some(b.as_str()),
+            _ => None,
+        })
+        .collect();
+
+    // Events are rendered with a fixed tag layout, so plain tag extraction
+    // suffices; unescape restores the raw values that went into the hash.
+    let tag = |block: &str, t: &str| -> Option<String> {
+        let open = format!("<{}>", t);
+        let close = format!("</{}>", t);
+        block.find(&open).and_then(|i| {
+            let start = i + open.len();
+            block[start..]
+                .find(&close)
+                .map(|j| xml::xml_unescape(&block[start..start + j]))
+        })
+    };
+
+    let mut prev: Option<&str> = None;
+    for (idx, ev) in events.iter().enumerate() {
+        let actor = tag(ev, "actor").unwrap_or_default();
+        let action = tag(ev, "action").unwrap_or_default();
+        let time = tag(ev, "time").unwrap_or_default();
+        let chainhash = tag(ev, "chainhash");
+        match (prev, chainhash) {
+            (None, None) => {}
+            (None, Some(_)) => {
+                return Err(RcmError(format!(
+                    "custody.RCM.xml: event {} unexpectedly carries a chainhash",
+                    idx
+                )))
+            }
+            (Some(p), Some(h)) => {
+                let expected = sha256_hex(
+                    format!("{}{}{}{}", strip_whitespace(p), actor, action, time).as_bytes(),
+                );
+                if expected != h {
+                    return Err(RcmError(format!(
+                        "custody.RCM.xml: chain broken at event {} (expected {}, found {})",
+                        idx, expected, h
+                    )));
+                }
+            }
+            (Some(_), None) => {
+                return Err(RcmError(format!(
+                    "custody.RCM.xml: event {} is missing its chainhash",
+                    idx
+                )))
+            }
+        }
+        prev = Some(ev);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -338,6 +414,9 @@ mod tests {
         let t2_start = doc2.rfind("<time>").unwrap();
         let t2_end = doc2[t2_start..].find("</time>").unwrap() + t2_start;
         let t2 = &doc2[t2_start + 6..t2_end];
+        // The new verifier must accept the freshly written chain.
+        verify_chain(dir.path()).expect("fresh chain must verify");
+
         let expect = sha256_hex(
             format!(
                 "{}{}{}{}",
@@ -351,6 +430,41 @@ mod tests {
         let ch_start = doc2.find("<chainhash>").unwrap() + "<chainhash>".len();
         let ch_end = doc2.find("</chainhash>").unwrap();
         assert_eq!(&doc2[ch_start..ch_end], &expect);
+    }
+
+    #[test]
+    fn verify_chain_detects_tampering() {
+        let dir = tempfile::tempdir().unwrap();
+        // Empty package: nothing to verify, no error.
+        verify_chain(dir.path()).expect("missing chain verifies OK");
+
+        append_event(dir.path(), "op1", CustodyAction::Collect, None, Some("d1")).unwrap();
+        append_event(dir.path(), "op1", CustodyAction::Package, None, Some("d2")).unwrap();
+        verify_chain(dir.path()).expect("intact chain verifies");
+
+        // Tamper with the first event's details: the recomputed hash for
+        // event 2 must no longer match the stored chainhash.
+        let path = dir.path().join("custody.RCM.xml");
+        let doc = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, doc.replace("d1", "FORGED")).unwrap();
+        assert!(verify_chain(dir.path()).is_err(), "tampered chain must fail verify");
+    }
+
+    #[test]
+    fn verify_chain_rejects_missing_link() {
+        let dir = tempfile::tempdir().unwrap();
+        append_event(dir.path(), "op1", CustodyAction::Collect, None, Some("d1")).unwrap();
+        append_event(dir.path(), "op1", CustodyAction::Package, None, Some("d2")).unwrap();
+        let path = dir.path().join("custody.RCM.xml");
+        let doc = std::fs::read_to_string(&path).unwrap();
+        // Drop the chainhash line from the second event -> missing-link error.
+        let stripped: String = doc
+            .lines()
+            .filter(|l| !l.contains("<chainhash>"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(&path, stripped).unwrap();
+        assert!(verify_chain(dir.path()).is_err(), "chain with removed link must fail");
     }
 
     /// Known-answer vectors from the spec's computed custody example.

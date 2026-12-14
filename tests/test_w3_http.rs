@@ -1,11 +1,11 @@
 // tests/test_w3_http.rs
 //
 // Wave-3 HTTP-mode profile parity tests (agent side):
-//  profile transforms/headers application helpers (pure)
-//  URI rotation with failure-aware stickiness (pure)
-//  per-endpoint profile override selection (via FallbackManager)
-//  transport-tag consistency validation at config load (pure)
-//  poll-body / outbox classification for pivot frames (pure)
+// profile transforms/headers application helpers (pure)
+// URI rotation with failure-aware stickiness (pure)
+// per-endpoint profile override selection (via FallbackManager)
+// transport-tag consistency validation at config load (pure)
+// poll-body / outbox classification for pivot frames (pure)
 
 use rcm::agent::fallback::{validate_transport_consistency, FallbackManager};
 use rcm::agent::http_transport::{
@@ -55,6 +55,12 @@ fn test_config(transport: TransportProtocol, eps: Vec<FallbackEndpoint>) -> C2Co
         guard_hour_end: 0,
         guard_no_system: false,
         auto_pivot_port: None,
+        country: String::new(),
+        enroll_mode: String::new(),
+        dead_drop: None,
+        update_health_timeout_secs: 60,
+    sandbox_policy: None,
+    decoy_message: None,
     }
 }
 

@@ -1,5 +1,5 @@
 // ./src/rcm/xml.rs
-// Common RCM XML envelope (Section 5), canonical timestamps (REQ-4.2.1) and
+// Common RCM XML envelope (Section 5), canonical timestamps and
 // the atomic-write primitive (REQ-6.3.1/6.3.2) shared by every RCM artifact.
 
 use std::fs::OpenOptions;
@@ -10,12 +10,12 @@ use chrono::{DateTime, Utc};
 
 use super::package::RcmError;
 
-/// Specification version this module produces (REQ-5.1.6).
+/// Specification version this module produces .
 /// Protocol constant, not a tunable: it stays a pub const. The
 /// config.rcm.spec_version key exists only as documentation and MUST mirror
 /// this value; it is intentionally not read here.
 pub const SPEC_VERSION: &str = "2.1";
-/// RCM envelope major version (REQ-5.1.1). Protocol constant - see above.
+/// RCM envelope major version . Protocol constant - see above.
 pub const ENVELOPE_VERSION: &str = "1";
 
 /// Escape the five predefined XML entities in element text and attribute
@@ -126,7 +126,7 @@ pub fn xml_doc(data_elements: &str, timestamp: &str) -> String {
 
 /// REQ-6.3.1/6.3.2 atomic write: write `<path>.tmp` in the same directory,
 /// fsync, then rename over the final name. The `.tmp` file is deleted on any
-/// error so a failed write never masquerades as data (REQ-16.2).
+/// error so a failed write never masquerades as data .
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), RcmError> {
     let mut tmp_name = path.as_os_str().to_os_string();
     tmp_name.push(".tmp");
@@ -327,7 +327,7 @@ mod tests {
 
     #[test]
     fn canonical_timestamp_format() {
-        // 2026-01-06T08:11:00.1232010Z (123201000 ns -> 1232010 x100ns)
+        //.1232010Z (123201000 ns -> 1232010 x100ns)
         let dt = Utc.with_ymd_and_hms(2026, 1, 6, 8, 11, 0).unwrap()
             + chrono::Duration::nanoseconds(123_201_000);
         assert_eq!(canonical_ts(&dt), "2026-01-06T08:11:00.1232010Z");

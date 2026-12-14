@@ -2,8 +2,8 @@
 // Tool log files (Section 13): logs/<tool>/<component>/<YYYY-MM-DD>/<NNNN>.log
 // with zero-padded counters from 0000, one event per line, UTC dates, and
 // rotation to the next counter when the current file reaches 16 MiB
-// (REQ-18.2.2). Logs are living documents: append-only, never reordered
-// (REQ-13.5).
+// . Logs are living documents: append-only, never reordered
+// .
 
 use std::fs::OpenOptions;
 use std::io::Write;
@@ -100,7 +100,8 @@ fn log_inner(
 }
 
 /// Append one event: "canonical_ts LEVEL message\n". Creates directories as
-/// needed. `tool` is always "rcm-server" from package.rs wrappers.
+/// needed. `tool` is the crate::rcm::tool_stamp() value ("<tool_name>-server",
+/// default "rcm-server") from the package.rs / fingerprint.rs call sites.
 pub fn log(
     root: &Path,
     tool: &str,
@@ -108,7 +109,7 @@ pub fn log(
     level: &str,
     message: &str,
 ) -> Result<(), RcmError> {
-    // Rotation threshold (REQ-18.2.2) comes from config.rcm.log_rotate_bytes.
+    // Rotation threshold comes from config.rcm.log_rotate_bytes.
     log_inner(root, tool, component, level, message, config().rcm.log_rotate_bytes)
 }
 

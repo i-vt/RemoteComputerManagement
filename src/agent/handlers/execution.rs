@@ -74,7 +74,16 @@ pub(crate) fn handle_extension_bg(ctx: &HandlerContext, cmd: &str, req_id: u64) 
     }
 
     let b64_str = parts[1].to_string();
-    let script_args: Vec<String> = parts.iter().skip(2).map(|s| s.to_string()).collect();
+    let mut script_args: Vec<String> = parts.iter().skip(2).map(|s| s.to_string()).collect();
+    // Packed-args form: a single argument that base64-decodes to a JSON
+    // string array is the API's space-safe packing (see deploy_extension).
+    if script_args.len() == 1 {
+        if let Ok(bytes) = BASE64.decode(&script_args[0]) {
+            if let Ok(arr) = serde_json::from_slice::<Vec<String>>(&bytes) {
+                script_args = arr;
+            }
+        }
+    }
 
     let script_bytes = match BASE64.decode(&b64_str) {
         Ok(b) => b,
@@ -93,7 +102,15 @@ pub(crate) fn handle_extension_bg(ctx: &HandlerContext, cmd: &str, req_id: u64) 
             sink.send_chunk(&aes_str!("[*] Extension starting...")).await;
             let result = tokio::task::spawn_blocking(move || {
                 match ext_mgr.lock() {
-                    Ok(mut mgr) => mgr.run_script(&script, script_args),
+                    // run through the dep host layer -
+                    // "// requires: dep:<id>" pragmas are auto-fetched
+                    // before the script runs, and a DEP_MISSING:<id> result
+                    // triggers one transparent fetch+retry.
+                    Ok(mut mgr) => crate::agent::scripting::deps_host::run_with_deps(
+                        &script,
+                        script_args,
+                        move |s, a| mgr.run_script(s, a),
+                    ),
                     Err(_) => aes_str!("Error: extension manager lock poisoned"),
                 }
             }).await.unwrap_or_else(|e| format!("{}: {}", aes_str!("Task Error"), e));
@@ -107,7 +124,27 @@ pub(crate) fn handle_extension_bg(ctx: &HandlerContext, cmd: &str, req_id: u64) 
 
 // ── In-Memory PE ───────────────────────────────────────────────────────
 
+// ── dep-injection gate (skeleton) ───────────────────────────────────────
+// inmem:pe rides the injection capability group. When the group is not
+// active (no compiled-in feature and no injectionpack dep installed) the
+// handler answers with the DEP_MISSING stub error (dep id "injectionpack")
+// instead of reaching the PE loader. Runtime-checked so dep activation
+// unlocks it .
 pub(crate) fn handle_load_pe(ctx: &HandlerContext, cmd: &str, req_id: u64) -> DispatchResult {
+    if !crate::agent::scripting::depstub::group_active(
+        crate::agent::scripting::depstub::GROUP_INJECTION,
+    ) {
+        return DispatchResult::Reply(
+            String::new(),
+            crate::agent::scripting::depstub::dep_missing_error(
+                crate::agent::scripting::depstub::DEP_INJECTIONPACK,
+                &aes_str!("inmem:pe"),
+            ),
+            1,
+            AgentAction::None,
+        );
+    }
+
     let b64 = cmd.split_whitespace().nth(1).unwrap_or("");
     let pe_bytes = match BASE64.decode(b64) {
         Ok(b) => b,

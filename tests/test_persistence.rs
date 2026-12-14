@@ -5,10 +5,10 @@
 // so it doesn't interfere with the real user's dotfiles or systemd units.
 //
 // Structure:
-//   - Isolation helpers
-//   - Platform-guard tests (run everywhere - verify wrong-platform commands fail cleanly)
-//   - Linux-only tests (systemd, profile, list)
-//   - Handler argument-parsing tests (run everywhere)
+// - Isolation helpers
+// - Platform-guard tests (run everywhere - verify wrong-platform commands fail cleanly)
+// - Linux-only tests (systemd, profile, list)
+// - Handler argument-parsing tests (run everywhere)
 
 use rcm::agent::persistence as persist;
 use std::fs;

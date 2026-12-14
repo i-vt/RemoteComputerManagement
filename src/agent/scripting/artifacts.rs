@@ -50,7 +50,7 @@ pub fn register(engine: &mut Engine) {
         // try_load: script fns also run in unit-test binaries where no
         // embedded config exists and load() would exit the process.
         if crate::agent::config::try_load().map(|c| c.debug).unwrap_or(false) {
-            eprintln!("{}{}", aes_str!("[Ext Log] "), msg);
+            crate::debug_eprintln!("{}{}", aes_str!("[Ext Log] "), msg);
         }
     });
 }

@@ -49,7 +49,8 @@ pub fn register(engine: &mut Engine) {
             Err(e) => return format!("{}{}", aes_str!("Error creating archive: "), e),
         };
         let mut zip = zip::ZipWriter::new(file);
-        let opts = zip::write::FileOptions::default()
+        // zip 3.x renamed FileOptions to SimpleFileOptions (same API).
+        let opts = zip::write::SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Deflated);
         let mut count = 0usize;
         let mut errors = Vec::new();
@@ -93,14 +94,17 @@ pub fn register(engine: &mut Engine) {
         let mut errors = Vec::new();
         for i in 0..archive.len() {
             let mut entry = match archive.by_index(i) { Ok(e) => e, Err(_) => continue };
-            let out_path = std::path::Path::new(output_dir).join(entry.name());
+            // zip 9 returns the entry name as Result<Cow<str>, ZipError>;
+            // skip entries whose stored name is not valid UTF-8.
+            let name = match entry.name() { Ok(n) => n.into_owned(), Err(_) => continue };
+            let out_path = std::path::Path::new(output_dir).join(&name);
             if entry.is_dir() {
                 let _ = fs::create_dir_all(&out_path);
             } else {
                 if let Some(parent) = out_path.parent() { let _ = fs::create_dir_all(parent); }
                 match fs::File::create(&out_path) {
                     Ok(mut f) => { let _ = io::copy(&mut entry, &mut f); count += 1; }
-                    Err(e)    => errors.push(format!("{}: {}", entry.name(), e)),
+                    Err(e)    => errors.push(format!("{}: {}", name, e)),
                 }
             }
         }
@@ -121,8 +125,9 @@ pub fn register(engine: &mut Engine) {
         let mut entries = Vec::new();
         for i in 0..archive.len() {
             if let Ok(e) = archive.by_index(i) {
+                let name = e.name().map(|n| n.to_string()).unwrap_or_default();
                 entries.push(serde_json::json!({
-                    aes_str!("name").as_str():       e.name().to_string(),
+                    aes_str!("name").as_str():       name,
                     aes_str!("size").as_str():       e.size(),
                     aes_str!("compressed").as_str(): e.compressed_size(),
                     aes_str!("is_dir").as_str():     e.is_dir(),

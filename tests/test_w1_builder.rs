@@ -8,7 +8,7 @@ use rcm::build_validate::{
     random_sign_identity, sanitize_sign_field,
 };
 
-// ── : hibernation x transport ──────────────────────────────────────
+// ──: hibernation x transport ──────────────────────────────────────
 
 #[test]
 fn hibernation_http_and_https_rejected() {
@@ -32,7 +32,7 @@ fn no_hibernation_any_transport_accepted() {
     }
 }
 
-// ── : format x platform ────────────────────────────────────────────
+// ──: format x platform ────────────────────────────────────────────
 
 #[test]
 fn dll_and_service_rejected_off_windows() {
@@ -67,7 +67,7 @@ fn exe_and_stager_accepted_on_all_platforms_including_musl() {
     }
 }
 
-// ── : signing identity randomization ───────────────────────────────
+// ──: signing identity randomization ───────────────────────────────
 
 #[test]
 fn sign_identity_differs_across_calls() {
@@ -97,7 +97,7 @@ fn sanitize_sign_field_strips_subj_metacharacters() {
     assert_eq!(sanitize_sign_field("plain name"), "plain name");
 }
 
-// ── : server-side path confinement ─────────────────────────────────
+// ──: server-side path confinement ─────────────────────────────────
 
 fn roots(cwd: &PathBuf, temp: &PathBuf) -> (Vec<PathBuf>, Vec<PathBuf>) {
     let icon_roots = vec![cwd.join("assets").join("icons"), temp.clone()];

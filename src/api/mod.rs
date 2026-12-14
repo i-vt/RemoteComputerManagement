@@ -24,9 +24,11 @@ use crate::database::DbPool;
 
 pub use state::{ApiContext, SharedResults, SharedProxies, SharedListenerManager, SharedBuildJobs};
 use crate::api::routes::downloads;
+use crate::api::routes::lootx; // A5 feat/a5-grabber-recon: session loot dedup view
 use crate::api::routes::iocs;
+use crate::api::routes::deps;
 use crate::api::routes::rcm;
-use crate::api::routes::{hosts, proxies, modules, extensions, history, operators, listeners, builder, topology, tasks, payloads};
+use crate::api::routes::{hosts, proxies, modules, extensions, history, operators, listeners, builder, builds, topology, tasks, payloads, alerts, hvnc, media, interactive};
 
 // ── Panel static file serving ──────────────────────────────────────────
 
@@ -158,7 +160,13 @@ pub async fn start_api_server(
         .route("/api/listeners/:id",              delete(listeners::delete))
         .route("/api/listeners/:id/start",        post(listeners::start))
         .route("/api/listeners/:id/stop",         post(listeners::stop))
+        .route("/api/tickets",                    get(routes::tickets::list).post(routes::tickets::import))
+        .route("/api/tickets/:id",              delete(routes::tickets::delete))
+        .route("/api/tickets/:id/:kind",        get(routes::tickets::get_blob))
+        .route("/wheelhouse/",                    get(routes::wheel::index))
+        .route("/wheelhouse/:name",              get(routes::wheel::file))
         .route("/api/hosts",                      get(hosts::list_hosts))
+        .route("/api/hosts/:id",                 delete(hosts::delete_host))
         .route("/api/hosts/:id/command",          post(hosts::send_command))
         .route("/api/hosts/:id/upload",           post(hosts::upload_chunk))
         .route("/api/hosts/:id/output/:req_id",   get(hosts::get_output))
@@ -188,6 +196,17 @@ pub async fn start_api_server(
         .route("/api/downloads/*path",             get(downloads::serve_download))
         .route("/api/loot",                       get(downloads::list_loot).delete(downloads::delete_loot))
         .route("/api/loot/zip",                   get(downloads::zip_loot))
+        // feat/a5-grabber-recon: session-scoped loot with ?dedup=1
+        .route("/api/sessions/:id/loot",            get(lootx::session_loot))
+        // per-file sha256 for the loot view hash column (streamed, not slurped)
+        .route("/api/loot/hash",                  get(downloads::hash_loot))
+        // keyword-alert rule CRUD + event feed for the panel bell
+        .route("/api/alerts",                     get(alerts::list).post(alerts::create))
+        .route("/api/alerts/:id",                 axum::routing::put(alerts::update).delete(alerts::delete))
+        .route("/api/alerts/active",              get(alerts::active))
+        .route("/api/alerts/events",              get(alerts::events))
+        .route("/api/alerts/events/:id/read",     post(alerts::mark_read))
+        .route("/api/alerts/events/read_all",     post(alerts::mark_all_read))
         // RCM package management (SPEC §5) - authenticated like everything else
         .route("/api/rcm/packages",               get(rcm::list_packages))
         .route("/api/rcm/seal",                   post(rcm::seal_package))
@@ -203,6 +222,12 @@ pub async fn start_api_server(
         .route("/api/builder/jobs",               get(builder::list_jobs))
         .route("/api/builder/jobs/:id/status",    get(builder::job_status))
         .route("/api/builder/jobs/:id/download",  get(builder::download_artifact))
+        // Persistent build registry (data/builds/builds.jsonl) - survives
+        // restarts, unlike the in-memory job list above. Download streams
+        // the recorded artifact; delete tombstones the JSONL record.
+        .route("/api/builds",                     get(builds::list_builds))
+        .route("/api/builds/:id/download",        get(builds::download_build))
+        .route("/api/builds/:id",                 delete(builds::delete_build))
         // Topology - passive route-planning over already-reported agent interfaces
         .route("/api/topology/plan",              get(topology::plan))
         .route("/api/topology/snapshot",          get(topology::snapshot))
@@ -211,6 +236,42 @@ pub async fn start_api_server(
         .route("/api/hosts/:id/tasks",            get(tasks::list_tasks))
         .route("/api/hosts/:id/tasks/:task_id",   get(tasks::get_task))
         .route("/api/hosts/:id/tasks/:task_id",   delete(tasks::cancel_task))
+
+        // Dependency depot (dep_abi 1.0.0)
+        .route("/api/deps",                       get(deps::list_deps).post(deps::upload_dep))
+        .route("/api/deps/:id",                   get(deps::get_dep))
+        .route("/api/deps/:id/:version",          delete(deps::deprecate_dep))
+        .route("/api/toolpacks",                    get(routes::toolpacks::list).post(routes::toolpacks::upload))
+        .route("/api/toolpacks/:name/:version",      get(routes::toolpacks::get).delete(routes::toolpacks::delete))
+        .route("/api/sessions/:id/modules",       get(deps::session_modules))
+        .route("/api/sessions/:id/deps/preload",  post(deps::preload_deps))
+        .route("/api/sessions/:id/deps/purge",    post(deps::purge_deps))
+        // HVNC - hidden desktop control + MJPEG frame stream
+        .route("/api/sessions/:id/hvnc/start",     post(hvnc::hvnc_start))
+        .route("/api/sessions/:id/hvnc/stop",      post(hvnc::hvnc_stop))
+        .route("/api/sessions/:id/hvnc/status",    get(hvnc::hvnc_status))
+        .route("/api/sessions/:id/hvnc/stream",    get(hvnc::hvnc_stream))
+        .route("/api/sessions/:id/hvnc/input",     post(hvnc::hvnc_input))
+        .route("/api/sessions/:id/hvnc/clipboard", get(hvnc::hvnc_clipboard_get).post(hvnc::hvnc_clipboard_set))
+        .route("/api/sessions/:id/hvnc/rect",      post(hvnc::hvnc_rect))
+        .route("/api/sessions/:id/media/start",         post(media::media_start))
+        .route("/api/sessions/:id/media/stop",          post(media::media_stop))
+        .route("/api/sessions/:id/media/status",        get(media::media_status))
+        .route("/api/sessions/:id/media/screen/stream", get(media::media_screen_stream))
+        .route("/api/sessions/:id/media/audio/chunks",  get(media::media_audio_chunks))
+        // Interactive access - PTY shells, live screen, input injection.
+        // Live data streams as chunked NDJSON (fetch ReadableStream keeps
+        // the X-API-KEY header, unlike WebSocket/EventSource).
+        .route("/api/sessions/:id/pty",                get(interactive::list_or_stream_pty).post(interactive::open_pty))
+        .route("/api/sessions/:id/pty/:pty/write",     post(interactive::pty_write))
+        .route("/api/sessions/:id/pty/:pty/resize",    post(interactive::pty_resize))
+        .route("/api/sessions/:id/pty/:pty/close",     post(interactive::pty_close))
+        .route("/api/sessions/:id/screen",             get(interactive::list_or_stream_screen))
+        .route("/api/sessions/:id/screen/start",       post(interactive::start_stream))
+        .route("/api/sessions/:id/screen/stop",        post(interactive::stop_stream))
+        .route("/api/sessions/:id/input/mouse",        post(interactive::input_mouse))
+        .route("/api/sessions/:id/input/key",          post(interactive::input_key))
+        .route("/api/sessions/:id/clipboard",          get(interactive::clipboard_get).post(interactive::clipboard_set))
         .route_layer(axum_middleware::from_fn_with_state(shared_state.clone(), middleware::auth));
 
     let app = public_routes

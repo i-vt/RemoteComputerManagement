@@ -7,10 +7,10 @@
 // These endpoints let operators enqueue commands ahead of the next check-in.
 //
 // Routes to register in src/api/mod.rs:
-//   .route("/api/hosts/:id/queue", post(tasks::queue_task))
-//   .route("/api/hosts/:id/tasks", get(tasks::list_tasks))
-//   .route("/api/hosts/:id/tasks/:task_id", get(tasks::get_task))
-//   .route("/api/hosts/:id/tasks/:task_id", delete(tasks::cancel_task))
+// .route("/api/hosts/:id/queue", post(tasks::queue_task))
+// .route("/api/hosts/:id/tasks", get(tasks::list_tasks))
+// .route("/api/hosts/:id/tasks/:task_id", get(tasks::get_task))
+// .route("/api/hosts/:id/tasks/:task_id", delete(tasks::cancel_task))
 
 use axum::{
     extract::{Path, State},

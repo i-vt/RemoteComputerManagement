@@ -14,9 +14,12 @@ use strcrypt::aes_str;
 pub fn register(engine: &mut Engine) {
 
     // Evaluate a Rhai script string in a fresh engine and return its output.
+    // runs through the dep host layer - "// requires:
+    // dep:<id>" pragmas are fetched before eval, and a DEP_MISSING:<id>
+    // result is retried once after a transparent fetch.
     engine.register_fn(&aes_str!("internal_exec_script"), |script: &str| -> String {
         let mut em = super::ExtensionManager::new();
-        em.run_script(script, vec![])
+        super::deps_host::run_with_deps(script, vec![], move |s, a| em.run_script(s, a))
     });
 
     // Download a Rhai script from a URL and execute it.
@@ -32,7 +35,7 @@ pub fn register(engine: &mut Engine) {
             Err(e) => return format!("{}{}: {}", aes_str!("Error fetching "), url, e),
         };
         let mut em = super::ExtensionManager::new();
-        em.run_script(&script, vec![])
+        super::deps_host::run_with_deps(&script, vec![], move |s, a| em.run_script(s, a))
     });
 
     // Download and execute a script, passing additional args to it.
@@ -44,6 +47,6 @@ pub fn register(engine: &mut Engine) {
         };
         let args: Vec<String> = serde_json::from_str(args_json).unwrap_or_default();
         let mut em = super::ExtensionManager::new();
-        em.run_script(&script, args)
+        super::deps_host::run_with_deps(&script, args, move |s, a| em.run_script(s, a))
     });
 }

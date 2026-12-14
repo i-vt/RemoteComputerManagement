@@ -23,7 +23,8 @@ pub struct NetworkInterface {
     pub flags: Vec<String>,
 }
 
-/// Serde: u8 variant index (Tls=0, TcpPlain=1, NamedPipe=2, Http=3, Https=4).
+/// Serde: u8 variant index (Tls=0, TcpPlain=1, NamedPipe=2, Http=3, Https=4,
+/// Wss=5).
 #[derive(Debug, Clone, PartialEq)]
 pub enum TransportProtocol {
     Tls,
@@ -31,6 +32,10 @@ pub enum TransportProtocol {
     NamedPipe,
     Http,
     Https,
+    /// WebSocket over TLS. Same pinned-CA TLS stack as `Tls`; the WebSocket
+    /// layer adds message framing and an HTTP-shaped upgrade so the stream
+    /// rides CDN/reverse-proxy infrastructure. Server-speaks-first opening.
+    Wss,
 }
 
 impl Default for TransportProtocol {
@@ -180,7 +185,11 @@ pub struct FallbackConfig {
 fn default_dead_time() -> u64 { 300 }
 
 
-fn default_task_batch_size() -> usize { 10 }
+/// Wire default for a hello that omits task_batch_size ("when the server
+/// does not say otherwise"): the typed agent config value (default 10).
+fn default_task_batch_size() -> usize {
+    crate::config::config().agent.default_task_batch_size as usize
+}
 
 // ── DGA configuration ────────────────────────────────────────────────────────
 
@@ -214,7 +223,12 @@ fn default_dga_max_failures() -> u32         { 3 }
 
 // ── Evasion / guardrail defaults ─────────────────────────────────────────────
 
-fn default_sleep_mask() -> String { aes_str!("ekko") }
+// Default is deliberately the plain sleep: the ekko fiber/heap-encryption
+// path has a fatal defect on Windows - the process silently exits(0) at
+// the first passive teardown (observed: every connection loss killed the
+// agent instead of reconnecting; plain-sleep A/B build reconnects fine).
+// Operators can still opt into ekko explicitly via --sleep-mask ekko.
+fn default_sleep_mask() -> String { aes_str!("none") }
 
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -289,7 +303,7 @@ pub struct C2Config {
     // without any config migration.
 
     /// Sleep masking algorithm to use during beacon sleep windows.
-    /// "ekko"         - Ekko ROP-based timer-masked sleep (Windows only; no-op on Linux).
+    /// "ekko" - Ekko ROP-based timer-masked sleep (Windows only; no-op on Linux).
     /// "spoofed-stack" - Stack spoofing without the Ekko timer mask.
     pub sleep_mask: String,
 
@@ -354,11 +368,11 @@ pub struct C2Config {
     /// hop after it connects.
     ///
     /// Example 4-hop chain:
-    ///   hop1 agent: auto_pivot_port = None (direct session; operator starts
-    ///               its listener manually with: pivot:listener_tcp 5001)
-    ///   hop2 agent: auto_pivot_port = Some(5002) ← starts :5002 on connect
-    ///   hop3 agent: auto_pivot_port = Some(5003) ← starts :5003 on connect
-    ///   hop4 agent: auto_pivot_port = None ← leaf node, no downstream
+    /// hop1 agent: auto_pivot_port = None (direct session; operator starts
+    /// its listener manually with: pivot:listener_tcp 5001)
+    /// hop2 agent: auto_pivot_port = Some(5002) ← starts :5002 on connect
+    /// hop3 agent: auto_pivot_port = Some(5003) ← starts :5003 on connect
+    /// hop4 agent: auto_pivot_port = None ← leaf node, no downstream
     ///
     /// The listener starts in a detached background task immediately after the
     /// handshake completes, so it is ready before downstream agents reach their
@@ -368,11 +382,62 @@ pub struct C2Config {
     /// Leave as None (default) to disable - the check is a no-op and existing
     /// configs need no changes.
     pub auto_pivot_port: Option<u16>,
+
+    // ── A7: identity, dead-drop, self-update, geo tag ────────────────────
+    //
+    // All fields default to off/empty so legacy configs and older packed
+    // blobs (pack version 0x01) load unchanged.
+
+    /// Optional country/region tag reported in the hello metadata for fleet
+    /// segmentation. Empty (default) = not reported. The RCM_COUNTRY
+    /// environment variable overrides this at agent runtime.
+    pub country: String,
+
+    /// Per-machine enrollment identity mode:
+    /// "" / "off" - disabled; the agent authenticates with the build
+    /// challenge_key HMAC only (legacy posture, unchanged).
+    /// "persist" - generate an ed25519 keypair on first run and persist
+    /// it in the agent data dir (mode 0600).
+    /// "derive" - derive the keypair deterministically via
+    /// HKDF-SHA256(secret=hwid, salt=machine-id); nothing
+    /// touches the disk.
+    /// "ephemeral"- fresh random keypair per process start.
+    /// The RCM_ENROLL_MODE environment variable overrides this at runtime.
+    pub enroll_mode: String,
+
+    /// Dead-drop backup-C2 resolver config. None (default) disables
+    /// re-resolution entirely.
+    pub dead_drop: Option<DeadDropConfig>,
+
+    /// Seconds the old process waits for the updated binary to report a
+    /// healthy boot before rolling back to the .bak copy (Windows
+    /// child-and-handoff path). Default 60.
+    pub update_health_timeout_secs: u64,
+
+    // ── Sandbox decoy override (builder-baked) ───────────────────────────────
+    //
+    // Additive trailing fields: None on legacy configs/blobs, so existing
+    // agents behave exactly as before (hardcoded decoy exit).
+
+    /// Builder-baked sandbox policy override ("decoy" | "quiet-exit" |
+    /// "self-remove" | "ignore"). When Some, this wins over the agent's
+    /// RCM_SANDBOX_POLICY env var and the config-file [selfdefense] section.
+    /// None (default) = no builder override.
+    pub sandbox_policy: Option<String>,
+
+    /// Builder-baked decoy message printed to stderr under the "decoy"
+    /// policy. When Some, this wins over RCM_DECOY_MESSAGE and the config
+    /// file. Some("") is legal and makes the decoy a silent exit(1).
+    pub decoy_message: Option<String>,
 }
 
 // ... (Rest of common.rs remains the same: ClientHello, SecuredCommand, etc.)
 /// Serde: positional seq [hostname, os, computer_id, exe_id, build_id,
-/// auth_hmac, reg_timestamp, interfaces, hibernation_mode, task_batch_size].
+/// auth_hmac, reg_timestamp, interfaces, hibernation_mode, task_batch_size,
+/// country, enroll_pubkey, enroll_sig, dep_report]. Trailing elements
+/// 10-13 are optional: country/enroll_pubkey/enroll_sig default to empty
+/// strings and dep_report to None, so hellos from older builds still parse
+/// (and older servers ignore the extra trailing elements).
 #[derive(Debug)]
 pub struct ClientHello {
     pub hostname: String,
@@ -392,6 +457,57 @@ pub struct ClientHello {
     pub hibernation_mode: bool,
     /// Maximum tasks to claim per hibernation check-in.
     pub task_batch_size: usize,
+    /// Optional operator-assigned country/region tag (RCM_COUNTRY env or
+    /// build config; empty = not set). Fleet segmentation label only.
+    pub country: String,
+    /// Base64 ed25519 enrollment public key of this machine. Empty for
+    /// legacy agents that still authenticate with the shared HMAC only.
+    pub enroll_pubkey: String,
+    /// Base64 ed25519 signature over the enrollment challenge
+    /// (nonce || pubkey || build_id). HTTP transport only; the raw-stream
+    /// transports answer the enrollment challenge inline on the socket.
+    pub enroll_sig: String,
+    /// Dependency capability set report (dep ABI, platform, capabilities,
+    /// cached deps). None for builds that predate the dependency system.
+    pub dep_report: Option<DepReport>,
+}
+
+/// Dependency capability set report attached to ClientHello.
+///
+/// Serde: named JSON object {"dep_abi","platform","capabilities",
+/// "cached_deps"} per the dependency-system contract (it is nested inside
+/// the positional ClientHello seq as one element).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DepReport {
+    pub dep_abi: String,
+    pub platform: String,
+    pub capabilities: Vec<String>,
+    pub cached_deps: Vec<CachedDep>,
+}
+
+/// One cached dep summary inside DepReport.
+///
+/// Serde: named JSON object {"id","version","sha256"}.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CachedDep {
+    pub id: String,
+    pub version: String,
+    pub sha256: String,
+}
+
+/// Agent -> server dependency ledger event (tasking message "dep_event").
+/// Session-agnostic; the server attaches the session when it records the
+/// event.
+///
+/// Serde: named JSON object {"type","id","version","event","sha256"} per
+/// the dependency-system contract.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DepEvent {
+    pub r#type: String,
+    pub id: String,
+    pub version: String,
+    pub event: String,
+    pub sha256: String,
 }
 
 /// Server sends this after receiving ClientHello to prove it holds the
@@ -409,6 +525,97 @@ pub struct HandshakeChallenge {
 pub struct HandshakeResponse {
     pub hmac: String, // HMAC-SHA256(challenge_key, nonce || build_id), base64
 }
+
+// ── Enrollment (per-machine ed25519 identity) ────────────────────────────
+//
+// After the build-secret handshake, the server challenges agents that
+// presented an enroll_pubkey in their hello to prove possession of the
+// matching private key. The signed payload is nonce || pubkey || build_id
+// (see enroll::signing_bytes). Legacy agents without a key skip the whole
+// exchange and keep working unchanged.
+
+/// Server -> agent enrollment challenge.
+/// Serde: positional seq [nonce].
+#[derive(Debug)]
+pub struct EnrollChallenge {
+    /// Random 32-byte nonce, hex-encoded. Single-use on the HTTP path.
+    pub nonce: String,
+}
+
+/// Agent -> server enrollment proof.
+/// Serde: positional seq [pubkey, signature].
+#[derive(Debug)]
+pub struct EnrollResponse {
+    /// Base64 ed25519 public key (must match the hello's enroll_pubkey).
+    pub pubkey: String,
+    /// Base64 ed25519 signature over nonce || pubkey || build_id.
+    pub signature: String,
+}
+
+// ── Self-update manifest ─────────────────────────────────────────────────
+
+/// Signed description of an agent update package. The signature covers the
+/// canonical form (see `canonical_bytes`) with the build's ed25519 signing
+/// key - the same key that signs SecuredCommands, so the agent needs no new
+/// key material to authenticate updates.
+///
+/// Serde: positional seq [version, sha256, signature, target_os,
+/// target_arch, dep_abi].
+#[derive(Debug, Clone)]
+pub struct UpdateManifest {
+    /// New agent version string (free-form, operator-chosen).
+    pub version: String,
+    /// Hex SHA-256 of the update payload bytes.
+    pub sha256: String,
+    /// Base64 ed25519 signature over `canonical_bytes()`.
+    pub signature: String,
+    /// Target OS the payload was built for (std::env::consts::OS spelling).
+    pub target_os: String,
+    /// Target CPU architecture (std::env::consts::ARCH spelling).
+    pub target_arch: String,
+    /// Dependency ABI of the payload (cfg target_env: gnu/musl/msvc/...).
+    pub dep_abi: String,
+}
+
+impl UpdateManifest {
+    /// Canonical signed byte form. Length-prefixing is unnecessary here
+    /// because every field is a self-delimiting hex/base64/token string and
+    /// the field order is fixed.
+    pub fn canonical_bytes(&self) -> Vec<u8> {
+        format!("RCM-UPDATE/1|{}|{}|{}|{}|{}",
+            self.version, self.sha256, self.target_os, self.target_arch, self.dep_abi)
+            .into_bytes()
+    }
+}
+
+// ── Dead-drop backup-C2 resolver configuration ───────────────────────────
+
+/// Dead-drop resolver configuration embedded in the agent config.
+/// When present, the agent re-resolves backup C2 endpoints from public
+/// infrastructure after the primary C2 goes quiet, and feeds them into the
+/// fallback manager as low-priority endpoints.
+///
+/// Serde: positional seq [kind, urls, account, token, refresh_secs];
+/// trailing defaults: urls=[], account="", token="", refresh_secs=1800.
+#[derive(Debug, Clone, Default)]
+pub struct DeadDropConfig {
+    /// Resolver kind: "https" (fetch a JSON/line list from dead-drop URLs)
+    /// or "solana" (encrypted memos in Solana transactions; requires the
+    /// dep-solana cargo feature at build time).
+    pub kind: String,
+    /// Dead-drop URLs (kind=https) fetched in order with retry/backoff.
+    pub urls: Vec<String>,
+    /// Resolver account/address (kind=solana: the watched address).
+    pub account: String,
+    /// Memo decryption token (kind=solana: AES key = SHA-256(token)).
+    pub token: String,
+    /// Minimum seconds between re-resolution attempts. Default 1800.
+    pub refresh_secs: u64,
+}
+
+fn default_dead_drop_refresh() -> u64 { 1800 }
+
+fn default_update_health_timeout() -> u64 { 60 }
 
 /// Serde: positional seq [session_id, counter, nonce, timestamp (RFC3339
 /// string), command, signature].
@@ -506,6 +713,7 @@ impl Serialize for TransportProtocol {
             TransportProtocol::NamedPipe => 2,
             TransportProtocol::Http => 3,
             TransportProtocol::Https => 4,
+            TransportProtocol::Wss => 5,
         })
     }
 }
@@ -523,6 +731,7 @@ impl<'de> Deserialize<'de> for TransportProtocol {
                     2 => TransportProtocol::NamedPipe,
                     3 => TransportProtocol::Http,
                     4 => TransportProtocol::Https,
+                    5 => TransportProtocol::Wss,
                     _ => return Err(bad_variant()),
                 })
             }
@@ -843,6 +1052,12 @@ impl Serialize for C2Config {
         seq.serialize_element(&self.guard_hour_end)?;
         seq.serialize_element(&self.guard_no_system)?;
         seq.serialize_element(&self.auto_pivot_port)?;
+        seq.serialize_element(&self.country)?;
+        seq.serialize_element(&self.enroll_mode)?;
+        seq.serialize_element(&self.dead_drop)?;
+        seq.serialize_element(&self.update_health_timeout_secs)?;
+        seq.serialize_element(&self.sandbox_policy)?;
+        seq.serialize_element(&self.decoy_message)?;
         seq.end()
     }
 }
@@ -888,6 +1103,13 @@ impl<'de> Deserialize<'de> for C2Config {
                     guard_hour_end: s.next_element()?.unwrap_or_default(),
                     guard_no_system: s.next_element()?.unwrap_or_default(),
                     auto_pivot_port: s.next_element()?.unwrap_or_default(),
+                    country: s.next_element()?.unwrap_or_default(),
+                    enroll_mode: s.next_element()?.unwrap_or_default(),
+                    dead_drop: s.next_element()?.unwrap_or_default(),
+                    update_health_timeout_secs: s.next_element()?
+                        .unwrap_or_else(default_update_health_timeout),
+                    sandbox_policy: s.next_element()?.unwrap_or_default(),
+                    decoy_message: s.next_element()?.unwrap_or_default(),
                 })
             }
         }
@@ -908,6 +1130,10 @@ impl Serialize for ClientHello {
         seq.serialize_element(&self.interfaces)?;
         seq.serialize_element(&self.hibernation_mode)?;
         seq.serialize_element(&self.task_batch_size)?;
+        seq.serialize_element(&self.country)?;
+        seq.serialize_element(&self.enroll_pubkey)?;
+        seq.serialize_element(&self.enroll_sig)?;
+        seq.serialize_element(&self.dep_report)?;
         seq.end()
     }
 }
@@ -930,6 +1156,10 @@ impl<'de> Deserialize<'de> for ClientHello {
                     interfaces: s.next_element()?.unwrap_or_default(),
                     hibernation_mode: s.next_element()?.unwrap_or_default(),
                     task_batch_size: s.next_element()?.unwrap_or_else(default_task_batch_size),
+                    country: s.next_element()?.unwrap_or_default(),
+                    enroll_pubkey: s.next_element()?.unwrap_or_default(),
+                    enroll_sig: s.next_element()?.unwrap_or_default(),
+                    dep_report: s.next_element::<Option<DepReport>>()?.flatten(),
                 })
             }
         }
@@ -980,6 +1210,122 @@ impl<'de> Deserialize<'de> for HandshakeResponse {
             fn visit_seq<A: SeqAccess<'de>>(self, mut s: A) -> Result<Self::Value, A::Error> {
                 Ok(HandshakeResponse {
                     hmac: s.next_element()?.ok_or_else(truncated)?,
+                })
+            }
+        }
+        deserializer.deserialize_seq(V)
+    }
+}
+
+impl Serialize for EnrollChallenge {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut seq = serializer.serialize_seq(None)?;
+        seq.serialize_element(&self.nonce)?;
+        seq.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for EnrollChallenge {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = EnrollChallenge;
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result { f.write_str("seq") }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut s: A) -> Result<Self::Value, A::Error> {
+                Ok(EnrollChallenge {
+                    nonce: s.next_element()?.ok_or_else(truncated)?,
+                })
+            }
+        }
+        deserializer.deserialize_seq(V)
+    }
+}
+
+impl Serialize for EnrollResponse {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut seq = serializer.serialize_seq(None)?;
+        seq.serialize_element(&self.pubkey)?;
+        seq.serialize_element(&self.signature)?;
+        seq.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for EnrollResponse {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = EnrollResponse;
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result { f.write_str("seq") }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut s: A) -> Result<Self::Value, A::Error> {
+                Ok(EnrollResponse {
+                    pubkey: s.next_element()?.ok_or_else(truncated)?,
+                    signature: s.next_element()?.ok_or_else(truncated)?,
+                })
+            }
+        }
+        deserializer.deserialize_seq(V)
+    }
+}
+
+impl Serialize for UpdateManifest {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut seq = serializer.serialize_seq(None)?;
+        seq.serialize_element(&self.version)?;
+        seq.serialize_element(&self.sha256)?;
+        seq.serialize_element(&self.signature)?;
+        seq.serialize_element(&self.target_os)?;
+        seq.serialize_element(&self.target_arch)?;
+        seq.serialize_element(&self.dep_abi)?;
+        seq.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for UpdateManifest {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = UpdateManifest;
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result { f.write_str("seq") }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut s: A) -> Result<Self::Value, A::Error> {
+                Ok(UpdateManifest {
+                    version: s.next_element()?.ok_or_else(truncated)?,
+                    sha256: s.next_element()?.ok_or_else(truncated)?,
+                    signature: s.next_element()?.ok_or_else(truncated)?,
+                    target_os: s.next_element()?.ok_or_else(truncated)?,
+                    target_arch: s.next_element()?.ok_or_else(truncated)?,
+                    dep_abi: s.next_element()?.ok_or_else(truncated)?,
+                })
+            }
+        }
+        deserializer.deserialize_seq(V)
+    }
+}
+
+impl Serialize for DeadDropConfig {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut seq = serializer.serialize_seq(None)?;
+        seq.serialize_element(&self.kind)?;
+        seq.serialize_element(&self.urls)?;
+        seq.serialize_element(&self.account)?;
+        seq.serialize_element(&self.token)?;
+        seq.serialize_element(&self.refresh_secs)?;
+        seq.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for DeadDropConfig {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = DeadDropConfig;
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result { f.write_str("seq") }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut s: A) -> Result<Self::Value, A::Error> {
+                Ok(DeadDropConfig {
+                    kind: s.next_element()?.ok_or_else(truncated)?,
+                    urls: s.next_element()?.unwrap_or_default(),
+                    account: s.next_element()?.unwrap_or_default(),
+                    token: s.next_element()?.unwrap_or_default(),
+                    refresh_secs: s.next_element()?.unwrap_or_else(default_dead_drop_refresh),
                 })
             }
         }
@@ -1095,15 +1441,22 @@ impl<'de> Deserialize<'de> for PivotFrame {
 // JSON keeps even the encrypted-at-rest form free of serde machinery.
 //
 // Format: u8 version (0x01), then fields in struct declaration order.
-//   String         -> u32 LE byte length + UTF-8 bytes
-//   Vec<u8>        -> u32 LE byte length + raw bytes
-//   Vec<T>         -> u32 LE element count + packed elements
-//   bool / u8      -> 1 byte (bool strictly 0 or 1)
-//   u16/u32/u64    -> LE bytes; usize is stored as u64; i64 as LE bytes
-//   Option<T>      -> tag byte 0/1 (+ packed payload when 1)
+// String -> u32 LE byte length + UTF-8 bytes
+// Vec<u8> -> u32 LE byte length + raw bytes
+// Vec<T> -> u32 LE element count + packed elements
+// bool / u8 -> 1 byte (bool strictly 0 or 1)
+// u16/u32/u64 -> LE bytes; usize is stored as u64; i64 as LE bytes
+// Option<T> -> tag byte 0/1 (+ packed payload when 1)
 // unpack is strict: any truncation, bad tag, or trailing byte => None.
+//
+// Versions:
+// 0x01 - fields up to auto_pivot_port (33 elements).
+// 0x02 - appends country, enroll_mode, dead_drop, update_health_timeout_secs.
+// 0x03 - appends sandbox_policy, decoy_message (builder-baked decoy override).
+// unpack accepts all versions; older blobs get the new fields' defaults (None).
 
-const CONFIG_PACK_VERSION: u8 = 0x01;
+const CONFIG_PACK_VERSION: u8 = 0x03;
+const CONFIG_PACK_VERSION_V1: u8 = 0x01;
 
 fn pack_str(out: &mut Vec<u8>, s: &str) {
     out.extend_from_slice(&(s.len() as u32).to_le_bytes());
@@ -1187,6 +1540,7 @@ impl TransportProtocol {
             TransportProtocol::NamedPipe => 2,
             TransportProtocol::Http => 3,
             TransportProtocol::Https => 4,
+            TransportProtocol::Wss => 5,
         });
     }
 
@@ -1197,6 +1551,7 @@ impl TransportProtocol {
             2 => TransportProtocol::NamedPipe,
             3 => TransportProtocol::Http,
             4 => TransportProtocol::Https,
+            5 => TransportProtocol::Wss,
             _ => return None,
         })
     }
@@ -1380,6 +1735,26 @@ impl FallbackConfig {
     }
 }
 
+impl DeadDropConfig {
+    fn pack_into(&self, out: &mut Vec<u8>) {
+        pack_str(out, &self.kind);
+        pack_str_vec(out, &self.urls);
+        pack_str(out, &self.account);
+        pack_str(out, &self.token);
+        out.extend_from_slice(&self.refresh_secs.to_le_bytes());
+    }
+
+    fn take_from(cur: &mut &[u8]) -> Option<Self> {
+        Some(Self {
+            kind: take_str(cur)?,
+            urls: take_str_vec(cur)?,
+            account: take_str(cur)?,
+            token: take_str(cur)?,
+            refresh_secs: take_u64(cur)?,
+        })
+    }
+}
+
 impl DgaConfig {
     fn pack_into(&self, out: &mut Vec<u8>) {
         out.extend_from_slice(&self.seed.to_le_bytes());
@@ -1450,66 +1825,161 @@ impl C2Config {
             None => out.push(0),
             Some(p) => { out.push(1); out.extend_from_slice(&p.to_le_bytes()); }
         }
+        pack_str(&mut out, &self.country);
+        pack_str(&mut out, &self.enroll_mode);
+        match &self.dead_drop {
+            None => out.push(0),
+            Some(d) => { out.push(1); d.pack_into(&mut out); }
+        }
+        out.extend_from_slice(&self.update_health_timeout_secs.to_le_bytes());
+        match &self.sandbox_policy {
+            None => out.push(0),
+            Some(s) => { out.push(1); pack_str(&mut out, s); }
+        }
+        match &self.decoy_message {
+            None => out.push(0),
+            Some(s) => { out.push(1); pack_str(&mut out, s); }
+        }
         out
     }
 
     /// Unpack a blob produced by pack(). Strict: wrong version, truncation,
-    /// bad tags, or trailing bytes all yield None.
+    /// bad tags, or trailing bytes all yield None. Blobs written by older
+    /// builders (version 0x01, without the A7 trailing fields) unpack with
+    /// those fields at their defaults.
     pub fn unpack(buf: &[u8]) -> Option<C2Config> {
         let mut cur = buf;
-        if take_u8(&mut cur)? != CONFIG_PACK_VERSION { return None; }
-        let cfg = C2Config {
-            transport: TransportProtocol::take_from(&mut cur)?,
-            profile: MalleableProfile::take_from(&mut cur)?,
-            proxy: ProxyConfig::take_from(&mut cur)?,
-            fallback: FallbackConfig::take_from(&mut cur)?,
-            server_public_key: take_str(&mut cur)?,
-            hash_salt: take_str(&mut cur)?,
-            c2_host: take_str(&mut cur)?,
-            build_id: take_str(&mut cur)?,
-            tunnel_port: take_u16(&mut cur)?,
-            sleep_interval: take_u64(&mut cur)?,
-            jitter_min: take_u32(&mut cur)?,
-            jitter_max: take_u32(&mut cur)?,
-            bloat_mb: take_u64(&mut cur)?,
-            debug: take_bool(&mut cur)?,
-            kill_date: match take_u8(&mut cur)? {
+        let version = take_u8(&mut cur)?;
+        if !(CONFIG_PACK_VERSION_V1..=CONFIG_PACK_VERSION).contains(&version) {
+            return None;
+        }
+        let cfg_prefix = (
+            TransportProtocol::take_from(&mut cur)?,
+            MalleableProfile::take_from(&mut cur)?,
+            ProxyConfig::take_from(&mut cur)?,
+            FallbackConfig::take_from(&mut cur)?,
+            take_str(&mut cur)?,
+            take_str(&mut cur)?,
+            take_str(&mut cur)?,
+            take_str(&mut cur)?,
+            take_u16(&mut cur)?,
+            take_u64(&mut cur)?,
+            take_u32(&mut cur)?,
+            take_u32(&mut cur)?,
+            take_u64(&mut cur)?,
+            take_bool(&mut cur)?,
+            match take_u8(&mut cur)? {
                 0 => None,
                 1 => Some(take_i64(&mut cur)?),
                 _ => return None,
             },
-            challenge_key: take_str(&mut cur)?,
-            sni_override: match take_u8(&mut cur)? {
+            take_str(&mut cur)?,
+            match take_u8(&mut cur)? {
                 0 => None,
                 1 => Some(take_str(&mut cur)?),
                 _ => return None,
             },
-            alpn_protocols: take_str_vec(&mut cur)?,
-            hibernation_mode: take_bool(&mut cur)?,
-            task_batch_size: take_u64(&mut cur)? as usize,
-            dga: match take_u8(&mut cur)? {
+            take_str_vec(&mut cur)?,
+            take_bool(&mut cur)?,
+            take_u64(&mut cur)? as usize,
+            match take_u8(&mut cur)? {
                 0 => None,
                 1 => Some(DgaConfig::take_from(&mut cur)?),
                 _ => return None,
             },
-            valid_parents: take_str_vec(&mut cur)?,
-            sleep_mask: take_str(&mut cur)?,
-            indirect_syscalls: take_bool(&mut cur)?,
-            stack_spoof: take_bool(&mut cur)?,
-            patch_amsi_etw: take_bool(&mut cur)?,
-            heap_encrypt: take_bool(&mut cur)?,
-            guard_domain: take_str(&mut cur)?,
-            guard_hostname: take_str(&mut cur)?,
-            guard_hour_start: take_u8(&mut cur)?,
-            guard_hour_end: take_u8(&mut cur)?,
-            guard_no_system: take_bool(&mut cur)?,
-            auto_pivot_port: match take_u8(&mut cur)? {
+            take_str_vec(&mut cur)?,
+            take_str(&mut cur)?,
+            take_bool(&mut cur)?,
+            take_bool(&mut cur)?,
+            take_bool(&mut cur)?,
+            take_bool(&mut cur)?,
+            take_str(&mut cur)?,
+            take_str(&mut cur)?,
+            take_u8(&mut cur)?,
+            take_u8(&mut cur)?,
+            take_bool(&mut cur)?,
+            match take_u8(&mut cur)? {
                 0 => None,
                 1 => Some(take_u16(&mut cur)?),
                 _ => return None,
             },
+        );
+        // trailing fields: present in version 0x02 and later blobs.
+        let (country, enroll_mode, dead_drop, update_health_timeout_secs) =
+            if version >= 0x02 {
+                (
+                    take_str(&mut cur)?,
+                    take_str(&mut cur)?,
+                    match take_u8(&mut cur)? {
+                        0 => None,
+                        1 => Some(DeadDropConfig::take_from(&mut cur)?),
+                        _ => return None,
+                    },
+                    take_u64(&mut cur)?,
+                )
+            } else {
+                (String::new(), String::new(), None, default_update_health_timeout())
+            };
+        // Builder-baked sandbox decoy override: version 0x03 and later.
+        let (sandbox_policy, decoy_message) = if version >= 0x03 {
+            (
+                match take_u8(&mut cur)? {
+                    0 => None,
+                    1 => Some(take_str(&mut cur)?),
+                    _ => return None,
+                },
+                match take_u8(&mut cur)? {
+                    0 => None,
+                    1 => Some(take_str(&mut cur)?),
+                    _ => return None,
+                },
+            )
+        } else {
+            (None, None)
         };
         if !cur.is_empty() { return None; } // strict: reject trailing bytes
+
+        let cfg = C2Config {
+            transport: cfg_prefix.0,
+            profile: cfg_prefix.1,
+            proxy: cfg_prefix.2,
+            fallback: cfg_prefix.3,
+            server_public_key: cfg_prefix.4,
+            hash_salt: cfg_prefix.5,
+            c2_host: cfg_prefix.6,
+            build_id: cfg_prefix.7,
+            tunnel_port: cfg_prefix.8,
+            sleep_interval: cfg_prefix.9,
+            jitter_min: cfg_prefix.10,
+            jitter_max: cfg_prefix.11,
+            bloat_mb: cfg_prefix.12,
+            debug: cfg_prefix.13,
+            kill_date: cfg_prefix.14,
+            challenge_key: cfg_prefix.15,
+            sni_override: cfg_prefix.16,
+            alpn_protocols: cfg_prefix.17,
+            hibernation_mode: cfg_prefix.18,
+            task_batch_size: cfg_prefix.19,
+            dga: cfg_prefix.20,
+            valid_parents: cfg_prefix.21,
+            sleep_mask: cfg_prefix.22,
+            indirect_syscalls: cfg_prefix.23,
+            stack_spoof: cfg_prefix.24,
+            patch_amsi_etw: cfg_prefix.25,
+            heap_encrypt: cfg_prefix.26,
+            guard_domain: cfg_prefix.27,
+            guard_hostname: cfg_prefix.28,
+            guard_hour_start: cfg_prefix.29,
+            guard_hour_end: cfg_prefix.30,
+            guard_no_system: cfg_prefix.31,
+            auto_pivot_port: cfg_prefix.32,
+            country,
+            enroll_mode,
+            dead_drop,
+            update_health_timeout_secs,
+            sandbox_policy,
+            decoy_message,
+        };
         Some(cfg)
     }
 }
@@ -1569,6 +2039,14 @@ pub struct Session {
     pub interfaces: Vec<NetworkInterface>,
     /// Whether this session is a hibernating agent.
     pub hibernation_mode: bool,
+    /// Dependency ABI reported at check-in ("" = agent has no dep support).
+    pub dep_abi: String,
+    /// Platform tag reported at check-in ("" = unknown).
+    pub platform: String,
+    /// Capability names the agent asked to have resolved.
+    pub capabilities: Vec<String>,
+    /// Deps the agent reports as already cached.
+    pub cached_deps: Vec<CachedDep>,
 }
 
 impl Session {
@@ -1667,6 +2145,18 @@ mod tests {
             guard_hour_end: 18,
             guard_no_system: true,
             auto_pivot_port: Some(5002),
+            country: "DE".into(),
+            enroll_mode: "persist".into(),
+            dead_drop: Some(DeadDropConfig {
+                kind: "https".into(),
+                urls: vec!["https://paste.example/raw/abc".into()],
+                account: String::new(),
+                token: String::new(),
+                refresh_secs: 900,
+            }),
+            update_health_timeout_secs: 45,
+            sandbox_policy: Some("self-remove".into()),
+            decoy_message: Some("custom loader error".into()),
         }
     }
 
@@ -1751,8 +2241,9 @@ mod tests {
         // (dead_time_secs = 300), matching the old `"fallback": {}` behavior.
         assert_eq!(config.fallback.dead_time_secs, 300);
         assert!(config.proxy.use_system);
-        // Evasion defaults: all on, sleep_mask = ekko
-        assert_eq!(config.sleep_mask, "ekko");
+        // Default sleep_mask is "none": the ekko path fatally exits the
+        // Windows agent at the first passive teardown (see default_sleep_mask).
+        assert_eq!(config.sleep_mask, "none");
         assert!(config.indirect_syscalls);
         assert!(config.stack_spoof);
         assert!(config.patch_amsi_etw);
@@ -1945,7 +2436,7 @@ mod tests {
     fn test_c2config_pack_unpack_round_trip() {
         let config = full_config();
         let packed = config.pack();
-        assert_eq!(packed[0], 0x01, "version byte must lead the blob");
+        assert_eq!(packed[0], 0x03, "version byte must lead the blob");
         let rt = C2Config::unpack(&packed).expect("round-trip unpack");
         assert_eq!(rt.c2_host, config.c2_host);
         assert_eq!(rt.transport, TransportProtocol::Https);
@@ -2005,7 +2496,7 @@ mod tests {
         assert!(C2Config::unpack(&packed[..packed.len() - 1]).is_none());
         // Wrong version rejected
         let mut badver = packed.clone();
-        badver[0] = 0x02;
+        badver[0] = 0x7F;
         assert!(C2Config::unpack(&badver).is_none());
         // Empty input rejected
         assert!(C2Config::unpack(&[]).is_none());
@@ -2067,6 +2558,10 @@ mod tests {
             }],
             hibernation_mode: true,
             task_batch_size: 3,
+            country: "DE".into(),
+            enroll_pubkey: "cHVi".into(),
+            enroll_sig: "c2ln".into(),
+            dep_report: None,
         };
         let json = serde_json::to_string(&hello).unwrap();
         let rt: ClientHello = serde_json::from_str(&json).unwrap();
@@ -2075,6 +2570,28 @@ mod tests {
         assert_eq!(rt.interfaces[0].addresses[0], "10.0.0.5/24");
         assert!(rt.hibernation_mode);
         assert_eq!(rt.task_batch_size, 3);
+        assert_eq!(rt.country, "DE");
+        assert_eq!(rt.enroll_pubkey, "cHVi");
+        assert_eq!(rt.enroll_sig, "c2ln");
+        assert!(rt.dep_report.is_none());
+
+        // dep_report trailing element: round trip with a populated report.
+        let mut hello = hello;
+        hello.dep_report = Some(DepReport {
+            dep_abi: "1.0.0".into(),
+            platform: "windows-x86_64".into(),
+            capabilities: vec!["core".into()],
+            cached_deps: vec![CachedDep {
+                id: "errorsink".into(),
+                version: "1.0.0".into(),
+                sha256: "ab".repeat(32),
+            }],
+        });
+        let json2 = serde_json::to_string(&hello).unwrap();
+        let rt2: ClientHello = serde_json::from_str(&json2).unwrap();
+        let rep = rt2.dep_report.expect("dep_report lost in round trip");
+        assert_eq!(rep.dep_abi, "1.0.0");
+        assert_eq!(rep.cached_deps[0].id, "errorsink");
 
         // Truncated hello: only required fields; optional tail defaults.
         let min: ClientHello = serde_json::from_str(
@@ -2084,6 +2601,10 @@ mod tests {
         assert!(min.interfaces.is_empty());
         assert!(!min.hibernation_mode);
         assert_eq!(min.task_batch_size, 10);
+        // trailing metadata: absent means legacy posture.
+        assert!(min.country.is_empty());
+        assert!(min.enroll_pubkey.is_empty());
+        assert!(min.enroll_sig.is_empty());
     }
 
     #[test]
@@ -2144,9 +2665,154 @@ mod tests {
             last_seen: std::sync::Arc::new(std::sync::atomic::AtomicI64::new(chrono::Utc::now().timestamp())),
             interfaces: vec![],
             hibernation_mode: false,
+            dep_abi: String::new(),
+            platform: String::new(),
+            capabilities: vec![],
+            cached_deps: vec![],
         };
         assert!(session.seconds_since_seen() < 2);
         session.touch();
         assert!(session.seconds_since_seen() < 2);
+    }
+
+    // ── A7 additions ─────────────────────────────────────────────────────
+
+    #[test]
+    fn test_transport_protocol_wss_tag() {
+        assert_eq!(serde_json::to_string(&TransportProtocol::Wss).unwrap(), "5");
+        let rt: TransportProtocol = serde_json::from_str("5").unwrap();
+        assert_eq!(rt, TransportProtocol::Wss);
+        // Tags above the defined range stay rejected.
+        assert!(serde_json::from_str::<TransportProtocol>("6").is_err());
+    }
+
+    #[test]
+    fn test_enroll_wire_round_trip() {
+        let ch = EnrollChallenge { nonce: "ab12".into() };
+        let json = serde_json::to_string(&ch).unwrap();
+        assert_eq!(json, "[\"ab12\"]");
+        let rt: EnrollChallenge = serde_json::from_str(&json).unwrap();
+        assert_eq!(rt.nonce, "ab12");
+
+        let resp = EnrollResponse { pubkey: "cHVi".into(), signature: "c2ln".into() };
+        let json = serde_json::to_string(&resp).unwrap();
+        assert_eq!(json, "[\"cHVi\",\"c2ln\"]");
+        let rt: EnrollResponse = serde_json::from_str(&json).unwrap();
+        assert_eq!(rt.pubkey, "cHVi");
+        assert_eq!(rt.signature, "c2ln");
+    }
+
+    #[test]
+    fn test_update_manifest_wire_and_canonical() {
+        let m = UpdateManifest {
+            version: "1.2.3".into(),
+            sha256: "aa".into(),
+            signature: "c2ln".into(),
+            target_os: "linux".into(),
+            target_arch: "x86_64".into(),
+            dep_abi: "musl".into(),
+        };
+        let json = serde_json::to_string(&m).unwrap();
+        assert_eq!(json, "[\"1.2.3\",\"aa\",\"c2ln\",\"linux\",\"x86_64\",\"musl\"]");
+        let rt: UpdateManifest = serde_json::from_str(&json).unwrap();
+        assert_eq!(rt.version, "1.2.3");
+        assert_eq!(rt.dep_abi, "musl");
+        // The canonical signed form excludes the signature itself.
+        assert_eq!(m.canonical_bytes(), b"RCM-UPDATE/1|1.2.3|aa|linux|x86_64|musl".to_vec());
+    }
+
+    #[test]
+    fn test_dead_drop_config_wire_round_trip() {
+        let d = DeadDropConfig {
+            kind: "solana".into(),
+            urls: vec!["https://rpc.example".into()],
+            account: "So1Addr".into(),
+            token: "tok".into(),
+            refresh_secs: 600,
+        };
+        let json = serde_json::to_string(&d).unwrap();
+        let rt: DeadDropConfig = serde_json::from_str(&json).unwrap();
+        assert_eq!(rt.kind, "solana");
+        assert_eq!(rt.refresh_secs, 600);
+        // Truncated form: kind only, rest defaults.
+        let min: DeadDropConfig = serde_json::from_str("[\"https\"]").unwrap();
+        assert!(min.urls.is_empty());
+        assert_eq!(min.refresh_secs, 1800);
+    }
+
+    #[test]
+    fn test_c2config_unpack_accepts_v1_blob() {
+        // A version-0x01 blob (built by a pre-A7 builder) must unpack with
+        // the A7 fields at defaults. Build one by re-packing the current
+        // config, then re-encoding it without the trailing fields.
+        let config = full_config();
+        let packed_v2 = config.pack();
+        assert_eq!(packed_v2[0], 0x03);
+
+        // Strip the trailing A7 fields by re-serializing the v1 prefix:
+        // easiest faithful v1 blob = v2 blob with version byte flipped and
+        // the four trailing fields removed. The trailing fields are, in
+        // order: pack_str(country), pack_str(enroll_mode), dead_drop tag +
+        // payload, u64 health timeout. Recompute their byte length instead
+        // of parsing: pack them independently and cut the suffix.
+        // The decoy tail (two Option<String> tags + payloads) sits behind
+        // the A7 fields in v0x03 blobs; a v0x01/v0x02 blob ends before it.
+        let mut decoy_tail = Vec::new();
+        decoy_tail.push(1);
+        pack_str(&mut decoy_tail, config.sandbox_policy.as_ref().unwrap());
+        decoy_tail.push(1);
+        pack_str(&mut decoy_tail, config.decoy_message.as_ref().unwrap());
+        assert!(packed_v2.ends_with(&decoy_tail), "test assumption: decoy tail layout");
+        let packed_v2 = packed_v2[..packed_v2.len() - decoy_tail.len()].to_vec();
+
+        let mut tail = Vec::new();
+        pack_str(&mut tail, &config.country);
+        pack_str(&mut tail, &config.enroll_mode);
+        // dead_drop = Some(...) in full_config
+        tail.push(1);
+        config.dead_drop.as_ref().unwrap().pack_into(&mut tail);
+        tail.extend_from_slice(&config.update_health_timeout_secs.to_le_bytes());
+
+        assert!(packed_v2.ends_with(&tail), "test assumption: tail layout");
+
+        // v0x02 blob (A7 tail present, decoy tail absent): decoy fields
+        // default to None.
+        let mut v2 = packed_v2.clone();
+        v2[0] = 0x02;
+        let rt2 = C2Config::unpack(&v2).expect("v2 blob must unpack");
+        assert_eq!(rt2.country, "DE");
+        assert_eq!(rt2.update_health_timeout_secs, 45);
+        assert!(rt2.sandbox_policy.is_none());
+        assert!(rt2.decoy_message.is_none());
+
+        let mut v1 = packed_v2[..packed_v2.len() - tail.len()].to_vec();
+        v1[0] = 0x01;
+
+        let rt = C2Config::unpack(&v1).expect("v1 blob must unpack");
+        assert_eq!(rt.c2_host, config.c2_host);
+        assert_eq!(rt.auto_pivot_port, Some(5002));
+        // fields fall back to defaults.
+        assert!(rt.country.is_empty());
+        assert!(rt.enroll_mode.is_empty());
+        assert!(rt.dead_drop.is_none());
+        assert_eq!(rt.update_health_timeout_secs, 60);
+        // v0x03 fields fall back to defaults.
+        assert!(rt.sandbox_policy.is_none());
+        assert!(rt.decoy_message.is_none());
+    }
+
+    #[test]
+    fn test_c2config_round_trip_a7_fields() {
+        let config = full_config();
+        let rt = C2Config::unpack(&config.pack()).expect("round-trip unpack");
+        assert_eq!(rt.country, "DE");
+        assert_eq!(rt.enroll_mode, "persist");
+        assert_eq!(rt.sandbox_policy.as_deref(), Some("self-remove"));
+        assert_eq!(rt.decoy_message.as_deref(), Some("custom loader error"));
+        let dd = rt.dead_drop.as_ref().unwrap();
+        assert_eq!(dd.kind, "https");
+        assert_eq!(dd.urls, vec!["https://paste.example/raw/abc".to_string()]);
+        assert_eq!(dd.refresh_secs, 900);
+        assert_eq!(rt.update_health_timeout_secs, 45);
     }
 }

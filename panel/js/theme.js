@@ -8,30 +8,30 @@
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Palette reference
-//   bg-base #fce8f3 full-page blush
-//   bg-surface #fdf2f8 sidebar / elevated panels
-//   bg-elevated #fff6fb cards, modals, dropdowns
-//   bg-overlay #fff0f7 hover backgrounds
-//   bg-hover #fddaee interactive hover
+// bg-base #fce8f3 full-page blush
+// bg-surface #fdf2f8 sidebar / elevated panels
+// bg-elevated #fff6fb cards, modals, dropdowns
+// bg-overlay #fff0f7 hover backgrounds
+// bg-hover #fddaee interactive hover
 //
-//   accent #c0397a hot rose - replaces teal as the primary action colour
-//   accent-dim #a02d66
-//   accent-glow rgba(192,57,122,.15)
-//   accent-text #c0397a
+// accent #c0397a hot rose - replaces teal as the primary action colour
+// accent-dim #a02d66
+// accent-glow rgba(192,57,122,.15)
+// accent-text #c0397a
 //
-//   text-primary #2d0a2e deep plum
-//   text-secondary #7a3060 medium rose-plum
-//   text-muted #b070a0 dusty rose
+// text-primary #2d0a2e deep plum
+// text-secondary #7a3060 medium rose-plum
+// text-muted #b070a0 dusty rose
 //
-//   border #f0b0d8 soft pink rule
-//   border-light #f8d0eb very faint rule
+// border #f0b0d8 soft pink rule
+// border-light #f8d0eb very faint rule
 //
-//   red #d44060 softer coral-red
-//   yellow #c07830 amber (warm)
-//   blue #7050c8 indigo-lavender (replaces flat blue)
+// red #d44060 softer coral-red
+// yellow #c07830 amber (warm)
+// blue #7050c8 indigo-lavender (replaces flat blue)
 //
-//   Sidebar stays deep plum so the logo and nav remain legible.
-//   Terminal area keeps a dark background; output text shifts to lavender/pink.
+// Sidebar stays deep plum so the logo and nav remain legible.
+// Terminal area keeps a dark background; output text shifts to lavender/pink.
 // ─────────────────────────────────────────────────────────────────────────────
 
 const PINK_CSS = `

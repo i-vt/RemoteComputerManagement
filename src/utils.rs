@@ -20,6 +20,7 @@ fn spawn_shell(cmd: &str) -> std::io::Result<std::process::Child> {
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     Command::new(aes_str!("powershell"))
         .args([aes_str!("-NoProfile"), aes_str!("-NonInteractive"), aes_str!("-WindowStyle"), aes_str!("Hidden"), aes_str!("-Command"), cmd.to_string()])
+        .stdin(std::process::Stdio::null())   // SOW-1.1/E4: a child reading inherited stdin can SIGTTIN-stop the group and wedge the queue
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .creation_flags(CREATE_NO_WINDOW)
@@ -30,6 +31,7 @@ fn spawn_shell(cmd: &str) -> std::io::Result<std::process::Child> {
 fn spawn_shell(cmd: &str) -> std::io::Result<std::process::Child> {
     Command::new(aes_str!("sh"))
         .args([aes_str!("-c"), cmd.to_string()])
+        .stdin(std::process::Stdio::null())   // SOW-1.1/E4
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
@@ -605,10 +607,10 @@ pub fn strip_ansi(s: &str) -> String {
 // registration time. The server scores these for pivot-path planning.
 //
 // Implementation:
-//   Unix - parses `ip -o addr show` (Linux) / `ifconfig -a` (macOS) output.
-//            Both produce one address per line in a consistent format.
-//   Windows - PowerShell Get-NetIPAddress | ConvertTo-Json.
-//   Other - returns empty list; topology simply won't rank that agent.
+// Unix - parses `ip -o addr show` (Linux) / `ifconfig -a` (macOS) output.
+// Both produce one address per line in a consistent format.
+// Windows - PowerShell Get-NetIPAddress | ConvertTo-Json.
+// Other - returns empty list; topology simply won't rank that agent.
 
 pub fn get_network_interfaces() -> Vec<crate::common::NetworkInterface> {
     #[cfg(target_os = "linux")]   { get_ifaces_linux() }
@@ -628,8 +630,8 @@ fn get_ifaces_linux() -> Vec<crate::common::NetworkInterface> {
     use std::collections::HashMap;
 
     // `ip -o addr show` prints one address per line:
-    //   2: eth0 inet 192.168.1.5/24 brd 192.168.1.255 scope global eth0
-    //   2: eth0 inet6 fe80::1/64 scope link
+    // 2: eth0 inet 192.168.1.5/24 brd 192.168.1.255 scope global eth0
+    // 2: eth0 inet6 fe80::1/64 scope link
     let (out, _, _) = execute_shell_command(aes_str!("ip -o addr show 2>/dev/null").as_str());
 
     // Collect addresses per interface name, then read flags from sysfs
@@ -677,9 +679,9 @@ fn get_ifaces_macos() -> Vec<crate::common::NetworkInterface> {
     use std::collections::HashMap;
 
     // ifconfig -a output:
-    //   en0: flags=8863<UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST> mtu 1500
-    //       inet 192.168.1.5 netmask 0xffffff00 broadcast 192.168.1.255
-    //       inet6 fe80::1%en0 prefixlen 64 scopeid 0x4
+    // en0: flags=8863<UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST> mtu 1500
+    // inet 192.168.1.5 netmask 0xffffff00 broadcast 192.168.1.255
+    // inet6 fe80::1%en0 prefixlen 64 scopeid 0x4
     let (out, _, _) = execute_shell_command(aes_str!("ifconfig -a 2>/dev/null").as_str());
 
     let mut map: HashMap<String, (Vec<String>, Vec<String>)> = HashMap::new();

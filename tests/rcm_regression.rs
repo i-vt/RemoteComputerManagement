@@ -158,7 +158,7 @@ fn regression_chunk0_preserves_committed_part_evidence() {
     // the transfer claims the NEXT slot and finalizes normally.
     m.store_collected("C:\\data.part", b"EVIDENCE", &meta()).unwrap();
     assert!(!m
-        .store_collected_chunk("C:\\data", 0, 2, b"chunk0", "t-ev", &meta())
+        .store_collected_chunk("C:\\data", 0, 2, b"chunk0", "t-ev", &meta(), None)
         .unwrap());
     // Evidence file AND sidecar intact; transfer lives in slot 1.
     assert_eq!(
@@ -172,7 +172,7 @@ fn regression_chunk0_preserves_committed_part_evidence() {
     assert!(!m.root().join("downloads/C/data.part.state").exists());
     assert!(m.root().join("downloads/C/data.part.1").exists());
     assert!(m
-        .store_collected_chunk("C:\\data", 1, 2, b"chunk1", "t-ev", &meta())
+        .store_collected_chunk("C:\\data", 1, 2, b"chunk1", "t-ev", &meta(), None)
         .unwrap());
     // No orphans after finalization (the .part here IS the data file, so
     // the generic pairing helper's .part filter does not apply).
@@ -475,10 +475,10 @@ fn regression_concurrent_same_path_transfers_do_not_mix() {
 
     // A starts, then B's chunk 0 "restart" arrives with the same total.
     assert!(!m
-        .store_collected_chunk(path, 0, 2, b"A0", "req-A", &meta())
+        .store_collected_chunk(path, 0, 2, b"A0", "req-A", &meta(), None)
         .unwrap());
     assert!(!m
-        .store_collected_chunk(path, 0, 2, b"B0", "req-B", &meta())
+        .store_collected_chunk(path, 0, 2, b"B0", "req-B", &meta(), None)
         .unwrap());
     // B did NOT truncate A: B got the next slot.
     assert_eq!(
@@ -492,10 +492,10 @@ fn regression_concurrent_same_path_transfers_do_not_mix() {
 
     // A's late chunk 1 must append to A's OWN part, never to B's.
     assert!(m
-        .store_collected_chunk(path, 1, 2, b"A1", "req-A", &meta())
+        .store_collected_chunk(path, 1, 2, b"A1", "req-A", &meta(), None)
         .unwrap());
     assert!(m
-        .store_collected_chunk(path, 1, 2, b"B1", "req-B", &meta())
+        .store_collected_chunk(path, 1, 2, b"B1", "req-B", &meta(), None)
         .unwrap());
 
     // Both finalized unmixed, via REQ-3.4.3 counter allocation: X and X.1.
@@ -516,10 +516,10 @@ fn regression_chunk_nonzero_unknown_transfer_id_rejected() {
     let dir = tempfile::tempdir().unwrap();
     let m = pm(&dir);
     assert!(!m
-        .store_collected_chunk("/v/f.bin", 0, 3, b"AA", "req-known", &meta())
+        .store_collected_chunk("/v/f.bin", 0, 3, b"AA", "req-known", &meta(), None)
         .unwrap());
     // Chunk > 0 carrying a foreign id must NOT append to the live slot.
-    let r = m.store_collected_chunk("/v/f.bin", 1, 3, b"BB", "req-unknown", &meta());
+    let r = m.store_collected_chunk("/v/f.bin", 1, 3, b"BB", "req-unknown", &meta(), None);
     let err = format!("{:?}", r.unwrap_err());
     assert!(
         err.contains("no in-flight transfer with this id"),
@@ -531,7 +531,7 @@ fn regression_chunk_nonzero_unknown_transfer_id_rejected() {
         b"AA"
     );
     // No in-flight transfer at all: same error.
-    let r2 = m.store_collected_chunk("/w/g.bin", 1, 2, b"X", "req-none", &meta());
+    let r2 = m.store_collected_chunk("/w/g.bin", 1, 2, b"X", "req-none", &meta(), None);
     assert!(r2.is_err());
 }
 
@@ -542,10 +542,10 @@ fn regression_same_id_chunk0_retry_truncates_and_restarts() {
     // Start a transfer, abandon it, then retry chunk 0 with the SAME id:
     // the slot is truncated and restarted cleanly (not a new slot).
     assert!(!m
-        .store_collected_chunk("/r/big", 0, 2, &[0xAA; 100], "req-r", &meta())
+        .store_collected_chunk("/r/big", 0, 2, &[0xAA; 100], "req-r", &meta(), None)
         .unwrap());
     assert!(!m
-        .store_collected_chunk("/r/big", 0, 2, &[0xCC; 50], "req-r", &meta())
+        .store_collected_chunk("/r/big", 0, 2, &[0xCC; 50], "req-r", &meta(), None)
         .unwrap());
     assert_eq!(
         std::fs::read(m.root().join("downloads/r/big.part")).unwrap(),
@@ -556,7 +556,7 @@ fn regression_same_id_chunk0_retry_truncates_and_restarts() {
         "1,2,50,req-r"
     );
     assert!(m
-        .store_collected_chunk("/r/big", 1, 2, &[0xBB; 10], "req-r", &meta())
+        .store_collected_chunk("/r/big", 1, 2, &[0xBB; 10], "req-r", &meta(), None)
         .unwrap());
     let data = std::fs::read(m.root().join("downloads/r/big")).unwrap();
     assert_eq!(data.len(), 60);
@@ -578,7 +578,7 @@ fn regression_chunk_state_field_counts_strict() {
         std::fs::write(d.join(format!("f{}.part", i)), b"PRE").unwrap();
         std::fs::write(d.join(format!("f{}.part.state", i)), garbage).unwrap();
         let rel = format!("/s/f{}", i);
-        let r = m.store_collected_chunk(&rel, 1, 2, b"NEW", "req-s", &meta());
+        let r = m.store_collected_chunk(&rel, 1, 2, b"NEW", "req-s", &meta(), None);
         assert!(r.is_err(), "{}-field state {:?} accepted", i + 2, garbage);
         assert_eq!(
             std::fs::read(d.join(format!("f{}.part", i))).unwrap(),
@@ -587,7 +587,7 @@ fn regression_chunk_state_field_counts_strict() {
         // Chunk 0 also refuses the slot (committed evidence) and moves on
         // (single-chunk transfer -> finalizes immediately).
         assert!(m
-            .store_collected_chunk(&rel, 0, 1, b"Z", "req-s", &meta())
+            .store_collected_chunk(&rel, 0, 1, b"Z", "req-s", &meta(), None)
             .unwrap());
         assert_eq!(
             std::fs::read(d.join(format!("f{}.part", i))).unwrap(),
@@ -615,7 +615,8 @@ fn regression_chunk_slot_exhaustion_errors() {
                 2,
                 b"x",
                 &format!("req-{}", i),
-                &meta()
+                &meta(),
+                None,
             )
             .unwrap(),
             "transfer {} should claim a slot",
@@ -623,7 +624,7 @@ fn regression_chunk_slot_exhaustion_errors() {
         );
     }
     // ...the 9th gets a clear error instead of mixing into a foreign slot.
-    let r = m.store_collected_chunk("/busy/f", 0, 2, b"y", "req-8", &meta());
+    let r = m.store_collected_chunk("/busy/f", 0, 2, b"y", "req-8", &meta(), None);
     let err = format!("{:?}", r.unwrap_err());
     assert!(
         err.contains("too many concurrent transfers"),
@@ -632,10 +633,10 @@ fn regression_chunk_slot_exhaustion_errors() {
     );
     // Completing one transfer frees its slot for a new transfer.
     assert!(m
-        .store_collected_chunk("/busy/f", 1, 2, b"z", "req-3", &meta())
+        .store_collected_chunk("/busy/f", 1, 2, b"z", "req-3", &meta(), None)
         .unwrap());
     assert!(!m
-        .store_collected_chunk("/busy/f", 0, 2, b"w", "req-8", &meta())
+        .store_collected_chunk("/busy/f", 0, 2, b"w", "req-8", &meta(), None)
         .unwrap());
 }
 

@@ -3,10 +3,10 @@
 // Companion to persist_sf2: a WATCHDOG scheduled task that every N
 // minutes checks whether the agent process is present and starts it if
 // not. Two tasks end up covering the host:
-//   persist_sf2 task  -> fires at logon, starts the agent
-//   task_watchdog     -> fires every N min, restarts the agent if it
-//                        died, was killed by AV, or the logon task
-//                        was wiped
+// persist_sf2 task -> fires at logon, starts the agent
+// task_watchdog -> fires every N min, restarts the agent if it
+// died, was killed by AV, or the logon task
+// was wiped
 //
 // WHY XML REGISTRATION IS THE PRIMARY PATH HERE (lesson learned on the
 // target host itself): for this user context (standard user, UAC-
@@ -30,15 +30,15 @@
 // that is not a restriction - no logon, no agent to watch anyway.
 //
 // Usage
-//   extension load task_watchdog
-//   extension load task_watchdog <label>
-//   extension load task_watchdog <label> <interval_minutes> [binary.exe]
+// extension load task_watchdog
+// extension load task_watchdog <label>
+// extension load task_watchdog <label> <interval_minutes> [binary.exe]
 //
 // Return JSON
-//   { "result": "success"|"error", "version", "label", "task",
-//     "interval_minutes", "task_principal", "watchdog_script",
-//     "watchdog_log", "test_fire", "test_detail",
-//     "existed_before", "cleanup_cmd" }
+// { "result": "success"|"error", "version", "label", "task",
+// "interval_minutes", "task_principal", "watchdog_script",
+// "watchdog_log", "test_fire", "test_detail",
+// "existed_before", "cleanup_cmd" }
 
 // ── Config ────────────────────────────────────────────────────────────
 let LABEL = "SystemUpdateHelper";
@@ -130,7 +130,7 @@ if session_user.len() < 3 {
 let task_principal = session_user;
 
 // ── Idempotency note (re-register with -Force either way, so interval
-//    changes apply) ────────────────────────────────────────────────────
+// changes apply) ────────────────────────────────────────────────────
 let existed = exec_os_timeout(
     "Get-ScheduledTask -TaskName '" + WD_TASK + "' -ErrorAction SilentlyContinue | " +
     "Select-Object -ExpandProperty TaskName",

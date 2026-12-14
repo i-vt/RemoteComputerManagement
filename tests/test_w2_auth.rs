@@ -144,7 +144,7 @@ fn key_works(ctx: &Arc<ApiContext>, raw_key: &str) -> bool {
         .is_some()
 }
 
-// ── : session keys ───────────────────────────────────────────────────────
+// ──: session keys ───────────────────────────────────────────────────────
 
 #[tokio::test]
 async fn concurrent_sessions_survive_login() {
@@ -232,7 +232,7 @@ async fn admin_revoke_kills_all_target_keys() {
     assert_eq!(s, StatusCode::OK);
 }
 
-// ── : password change / reset ────────────────────────────────────────────
+// ──: password change / reset ────────────────────────────────────────────
 
 #[tokio::test]
 async fn change_password_rejects_wrong_current() {

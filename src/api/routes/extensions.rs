@@ -2,26 +2,28 @@
 //
 // CRUD for `.rhai` script files in two directories:
 //
-//   extensions (agent-side, pushed via ext:load):
-//     GET /api/extensions -> list names
-//     GET /api/extensions/:name -> read content
-//     PUT /api/extensions/:name -> create / overwrite
-//     DELETE /api/extensions/:name -> delete
+// extensions (agent-side, pushed via ext:load):
+// GET /api/extensions -> list names
+// GET /api/extensions/:name -> read content
+// PUT /api/extensions/:name -> create / overwrite
+// DELETE /api/extensions/:name -> delete
 //
-//   modules (server-side Rhai, run on session connect or via /api/hosts/:id/modules/:name):
-//     GET /api/modules/:name -> read content (list is still /api/modules in modules.rs)
-//     PUT /api/modules/:name -> create / overwrite
-//     DELETE /api/modules/:name -> delete
+// modules (server-side Rhai, run on session connect or via /api/hosts/:id/modules/:name):
+// GET /api/modules/:name -> read content (list is still /api/modules in modules.rs)
+// PUT /api/modules/:name -> create / overwrite
+// DELETE /api/modules/:name -> delete
 
 use axum::{
-    extract::{Extension, Path},
+    extract::{Extension, Path, State},
     http::StatusCode,
     response::{IntoResponse, Response},
     Json,
 };
 use serde::Deserialize;
+use std::sync::Arc;
 
 use crate::api::middleware::OperatorInfo;
+use crate::api::state::ApiContext;
 
 // Script directories come from the typed config
 // (server.extensions_dir / server.modules_dir, defaults ./extensions and ./modules).
@@ -89,18 +91,20 @@ pub async fn get_extension(Path(name): Path<String>) -> Response {
 pub struct ScriptBody { pub content: String }
 
 pub async fn put_extension(
+    State(state): State<Arc<ApiContext>>,
     Extension(op): Extension<OperatorInfo>,
     Path(name): Path<String>,
     Json(body): Json<ScriptBody>,
 ) -> Response {
-    write_script(op, ext_dir(), &name, body.content).await
+    write_script(&state, op, "extension", ext_dir(), &name, body.content).await
 }
 
 pub async fn delete_extension(
+    State(state): State<Arc<ApiContext>>,
     Extension(op): Extension<OperatorInfo>,
     Path(name): Path<String>,
 ) -> Response {
-    delete_script(op, ext_dir(), &name).await
+    delete_script(&state, op, "extension", ext_dir(), &name).await
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -114,18 +118,20 @@ pub async fn get_module(Path(name): Path<String>) -> Response {
 }
 
 pub async fn put_module(
+    State(state): State<Arc<ApiContext>>,
     Extension(op): Extension<OperatorInfo>,
     Path(name): Path<String>,
     Json(body): Json<ScriptBody>,
 ) -> Response {
-    write_script(op, mod_dir(), &name, body.content).await
+    write_script(&state, op, "module", mod_dir(), &name, body.content).await
 }
 
 pub async fn delete_module(
+    State(state): State<Arc<ApiContext>>,
     Extension(op): Extension<OperatorInfo>,
     Path(name): Path<String>,
 ) -> Response {
-    delete_script(op, mod_dir(), &name).await
+    delete_script(&state, op, "module", mod_dir(), &name).await
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -144,7 +150,7 @@ async fn get_script(dir: &str, name: &str) -> Response {
     }
 }
 
-async fn write_script(op: OperatorInfo, dir: &str, name: &str, content: String) -> Response {
+async fn write_script(state: &Arc<ApiContext>, op: OperatorInfo, kind: &str, dir: &str, name: &str, content: String) -> Response {
     if !op.can_execute() {
         return StatusCode::FORBIDDEN.into_response();
     }
@@ -159,14 +165,22 @@ async fn write_script(op: OperatorInfo, dir: &str, name: &str, content: String) 
     let _ = tokio::fs::create_dir_all(dir).await;
     let path = format!("{}/{}.rhai", dir, name);
     match tokio::fs::write(&path, content.as_bytes()).await {
-        Ok(_)  => (StatusCode::OK,
-                   Json(serde_json::json!({"saved": name}))).into_response(),
+        Ok(_)  => {
+            // Live code pushed to agents - audit the mutation.
+            if let Ok(conn) = state.db.get() {
+                let detail = format!("{} {} ({} bytes)", kind, name, content.len());
+                crate::database::audit_log(&conn, op.id, &op.username, "script_write",
+                    None, Some(&detail));
+            }
+            (StatusCode::OK,
+                   Json(serde_json::json!({"saved": name}))).into_response()
+        },
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR,
                    Json(serde_json::json!({"error": e.to_string()}))).into_response(),
     }
 }
 
-async fn delete_script(op: OperatorInfo, dir: &str, name: &str) -> Response {
+async fn delete_script(state: &Arc<ApiContext>, op: OperatorInfo, kind: &str, dir: &str, name: &str) -> Response {
     if !op.can_execute() {
         return StatusCode::FORBIDDEN.into_response();
     }
@@ -176,7 +190,14 @@ async fn delete_script(op: OperatorInfo, dir: &str, name: &str) -> Response {
     }
     let path = format!("{}/{}.rhai", dir, name);
     match tokio::fs::remove_file(&path).await {
-        Ok(_)  => StatusCode::NO_CONTENT.into_response(),
+        Ok(_)  => {
+            if let Ok(conn) = state.db.get() {
+                let detail = format!("{} {}", kind, name);
+                crate::database::audit_log(&conn, op.id, &op.username, "script_delete",
+                    None, Some(&detail));
+            }
+            StatusCode::NO_CONTENT.into_response()
+        },
         Err(_) => StatusCode::NOT_FOUND.into_response(),
     }
 }

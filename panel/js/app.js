@@ -41,7 +41,7 @@ window.Router = {
         });
 
         // If the page is in the "more" sheet, also activate the "more" nav button
-        const morePages = ['network','files','proxies','tasks','history','jobs','queue','audit'];
+        const morePages = ['network','files','proxies','tasks','history','jobs','queue','audit','alerts','remote','hvnc','depot'];
         const moreBtn = document.getElementById('mobile-more-btn');
         if (moreBtn) {
             moreBtn.classList.toggle('active', morePages.includes(pageId));
@@ -53,6 +53,7 @@ window.Router = {
         const refreshMap = {
             'proxies':   () => { window.ProxyManager?.refreshList(); window.Rportfwd?.init(); },
             'control':   () => { window.API?.refreshHosts(); window.Router.syncMobileCards(); },
+            'remote':    () => window.Remote?.init(),
             'tasks':     () => {
                 window.TaskManager?.renderTable();
                 window.TaskManager?.loadHistory();
@@ -65,8 +66,12 @@ window.Router = {
             'queue':     () => window.TaskQueue?.init(),
             'audit':     () => window.AuditView?.refresh(),
             'iocs':      () => window.IocTracker?.init(),
+            'alerts':    () => window.AlertManager?.init(),   // A8
+            'hvnc':      () => window.HvncManager?.init(),      // A2
+            'depot':     () => window.DepotManager?.init(),     // feat/panel-gaps
             'extensions': () => window.ExtManager?.init(),
             'builder':   () => window.BuilderManager?.refreshJobList(),
+            'builds':    () => window.Builds?.init(),
             'loot':  () => { window.LootBrowser?.init(); window.RcmPackages?.refresh(); },
             'users': () => window.UserManager?.init(),
             'files': () => {
@@ -93,6 +98,8 @@ window.Router = {
             'queue':     () => window.TaskQueue?.refresh(),
             'iocs':      () => window.IocTracker?.refresh(),
             'listeners': () => window.ListenerManager?.refresh(),
+            // poll only the feed - never clobber an open rule form.
+            'alerts':    () => window.AlertManager?.loadEvents(),
         };
         if (pollMap[pageId]) {
             this._pollTimer = setInterval(() => {
@@ -232,19 +239,32 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 
-    // Init all managers
     if (window.UI)             window.UI.initChart();
-    if (window.TaskManager)    window.TaskManager.init();
-    if (window.ModuleManager)  window.ModuleManager.init();
-    if (window.FileManager)    window.FileManager.init();
-    if (window.LootBrowser)    window.LootBrowser.init();
-    if (window.UserManager)    window.UserManager.init();
-    // Hide Users nav entry for non-admin accounts
-    const navUsers = document.getElementById('nav-users');
-    if (navUsers && window.Auth?.role !== 'admin') navUsers.style.display = 'none';
-    if (window.BuilderManager) window.BuilderManager.init();
     if (window.Theme)          window.Theme.init();
     if (window.Shortcuts)      window.Shortcuts.init();
+
+    // Init all managers that touch the network. Without a stored session
+    // these are deferred until Auth validates (window.__initManagers is
+    // called from validateAndEnter/login): firing them pre-login makes
+    // them 401, and the resulting Auth.logout() calls used to spin an
+    // infinite reload loop on the login page.
+    const initManagers = () => {
+        if (window.__managersInited) return;
+        window.__managersInited = true;
+        if (window.TaskManager)    window.TaskManager.init();
+        if (window.ModuleManager)  window.ModuleManager.init();
+        if (window.FileManager)    window.FileManager.init();
+        if (window.LootBrowser)    window.LootBrowser.init();
+        if (window.UserManager)    window.UserManager.init();
+        // Hide Users nav entry for non-admin accounts
+        const navUsers = document.getElementById('nav-users');
+        if (navUsers && window.Auth?.role !== 'admin') navUsers.style.display = 'none';
+        if (window.BuilderManager) window.BuilderManager.init();
+    };
+    window.__initManagers = initManagers;
+    if (window.Auth && window.Auth.key) initManagers();
+    // start the alert-bell unread poll (skips silently before login).
+    if (window.AlertManager)   window.AlertManager.startBell();
 
     // Mobile more sheet animation
     const sheet = document.getElementById('mobile-more-sheet');

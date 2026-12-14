@@ -11,13 +11,13 @@
 //
 // Test groups
 // ───────────
-//   fixture_three_nested_folders - structured tree, variety of file types/sizes
-//   fixture_random_tree - seed-based PRNG tree of arbitrary shape
-//   single_file_1gb - 1 GiB file, chunked at 8 MiB (#[ignore])
-//   batch_report_in_custody_log - batch summary lands in custody/log, no json file
-//   directory_structure - rel_paths reconstruct under downloads/
-//   windows_backslash_paths - backslash rel_paths normalised per REQ-8.1
-//   corrupted_transfer_fails_hash_check - tamper detection via seal + verify
+// fixture_three_nested_folders - structured tree, variety of file types/sizes
+// fixture_random_tree - seed-based PRNG tree of arbitrary shape
+// single_file_1gb - 1 GiB file, chunked at 8 MiB (#[ignore])
+// batch_report_in_custody_log - batch summary lands in custody/log, no json file
+// directory_structure - rel_paths reconstruct under downloads/
+// windows_backslash_paths - backslash rel_paths normalised per REQ-8.1
+// corrupted_transfer_fails_hash_check - tamper detection via seal + verify
 
 use rcm::rcm::{CollectedMeta, PackageManager};
 use rcm::rcm::custody::CustodyAction;
@@ -65,7 +65,7 @@ fn transfer(pkg: &PackageManager, rel_path: &str, content: &[u8]) {
 
     if content.is_empty() {
         let fin = pkg
-            .store_collected_chunk(rel_path, 0, 1, b"", rel_path, &CollectedMeta::default())
+            .store_collected_chunk(rel_path, 0, 1, b"", rel_path, &CollectedMeta::default(), None)
             .expect("empty-file chunk");
         assert!(fin, "single empty chunk must finalize");
         return;
@@ -75,7 +75,7 @@ fn transfer(pkg: &PackageManager, rel_path: &str, content: &[u8]) {
     let total = chunks.len() as u64;
     for (i, chunk) in chunks.iter().enumerate() {
         let fin = pkg
-            .store_collected_chunk(rel_path, i as u64, total, chunk, rel_path, &CollectedMeta::default())
+            .store_collected_chunk(rel_path, i as u64, total, chunk, rel_path, &CollectedMeta::default(), None)
             .unwrap_or_else(|e| panic!("chunk {}/{} failed: {}", i + 1, total, e));
         assert_eq!(fin, i as u64 + 1 == total, "finalization flag on chunk {}", i);
     }
@@ -129,29 +129,29 @@ fn pseudo_bytes(seed: u64, len: usize) -> Vec<u8> {
 // ── Test 1: three nested folders with variety of files ───────────────────────
 //
 // Tree (stored under <pkg>/downloads/project/...):
-//   project/
-//   ├── readme.txt (UTF-8 text, ~1 KB)
-//   ├── empty.bin (0 bytes)
-//   ├── data.bin (binary, ~100 KB)
-//   ├── large.bin (binary, 12 MB - spans two 8 MB chunks)
-//   ├── alpha/
-//   │   ├── config.toml (TOML-like text, ~2 KB)
-//   │   ├── logo.png (fake PNG header + random body, ~50 KB)
-//   │   └── deep/
-//   │       ├── code.rs (Rust source text, ~3 KB)
-//   │       └── nested/
-//   │           └── archive.bin (binary, ~5 MB)
-//   ├── beta/
-//   │   ├── report.txt (text, ~10 KB)
-//   │   └── assets/
-//   │       ├── font.bin (fake binary font, ~200 KB)
-//   │       └── theme.css (CSS text, ~4 KB)
-//   └── gamma/
-//       ├── database.bin (fake DB blob, ~1 MB)
-//       ├── script.py (Python text, ~800 B)
-//       └── logs/
-//           ├── app.log (log text, ~10 MB - also spans two chunks)
-//           └── error.log (small text, ~200 B)
+// project/
+// ├── readme.txt (UTF-8 text, ~1 KB)
+// ├── empty.bin (0 bytes)
+// ├── data.bin (binary, ~100 KB)
+// ├── large.bin (binary, 12 MB - spans two 8 MB chunks)
+// ├── alpha/
+// │ ├── config.toml (TOML-like text, ~2 KB)
+// │ ├── logo.png (fake PNG header + random body, ~50 KB)
+// │ └── deep/
+// │ ├── code.rs (Rust source text, ~3 KB)
+// │ └── nested/
+// │ └── archive.bin (binary, ~5 MB)
+// ├── beta/
+// │ ├── report.txt (text, ~10 KB)
+// │ └── assets/
+// │ ├── font.bin (fake binary font, ~200 KB)
+// │ └── theme.css (CSS text, ~4 KB)
+// └── gamma/
+// ├── database.bin (fake DB blob, ~1 MB)
+// ├── script.py (Python text, ~800 B)
+// └── logs/
+// ├── app.log (log text, ~10 MB - also spans two chunks)
+// └── error.log (small text, ~200 B)
 
 #[test]
 fn fixture_three_nested_folders() {
@@ -243,7 +243,7 @@ fn single_file_1gb() {
         }
         hasher.update(&buf);
         let fin = p
-            .store_collected_chunk(rel, chunk_idx, total_chunks as u64, &buf, "t-1gb", &CollectedMeta::default())
+            .store_collected_chunk(rel, chunk_idx, total_chunks as u64, &buf, "t-1gb", &CollectedMeta::default(), None)
             .unwrap_or_else(|e| panic!("chunk {} failed: {}", chunk_idx, e));
         assert_eq!(fin, chunk_idx as usize + 1 == total_chunks);
     }
@@ -303,7 +303,7 @@ fn batch_report_in_custody_log_not_on_disk() {
 #[test]
 fn directory_contents_nested_under_downloads() {
     // rel_path = "Documents/sub/file.txt" must land at
-    //   <pkg>/downloads/Documents/sub/file.txt
+    // <pkg>/downloads/Documents/sub/file.txt
     // so the loot browser sees a "Documents/" subfolder, not loose files.
 
     let dir = tempfile::tempdir().unwrap();
@@ -329,7 +329,7 @@ fn directory_contents_nested_under_downloads() {
 
 #[test]
 fn windows_backslash_rel_paths_are_normalised() {
-    // REQ-8.1: reconstruction accepts both separators, so a Windows agent's
+    // reconstruction accepts both separators, so a Windows agent's
     // backslash rel_paths land in proper directories (no literal '\'
     // filenames on Linux).
 

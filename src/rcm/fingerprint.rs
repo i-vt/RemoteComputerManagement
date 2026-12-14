@@ -1,12 +1,14 @@
 // ./src/rcm/fingerprint.rs
 // Machine and account fingerprints (Section 7). fingerprint.RCM.xml is a
-// LIVING document (REQ-3.4.6): upsert_entry merges at KEY level without
-// ever deleting existing keys or entries (REQ-7.6.6); a key present in
+// LIVING document: upsert_entry merges at KEY level without
+// ever deleting existing keys or entries ; a key present in
 // both old and new data with DIFFERENT values keeps the existing value
-// and is reported via the tool log (REQ-7.6.3).
+// and is reported via the tool log .
 //
-// MD5 is used ONLY for the version-1 fingerprint algorithms and the Table 2
-// md5 key, per REQ-17.1.1; integrity elsewhere uses SHA-256.
+// MD5 is the default for the version-1 fingerprint algorithms and the
+// Table 2 md5 key, per REQ-17.1.1; the config crypto.fingerprint_hash key
+// selects the uid hash (sha1/sha256 accepted), and integrity elsewhere
+// uses SHA-256.
 
 use std::path::Path;
 
@@ -20,10 +22,27 @@ pub fn md5_hex(input: &str) -> String {
     hex::encode(Md5::digest(input.as_bytes()))
 }
 
+/// Hash one canonical fingerprint uid input with the configured algorithm
+/// (config crypto.fingerprint_hash). See fingerprint_digest_with.
+fn fingerprint_digest(input: &str) -> String {
+    fingerprint_digest_with(&crate::config::config().crypto.fingerprint_hash, input)
+}
+
+/// Pure core of fingerprint_digest, split out for tests: "md5" (the v1
+/// spec default, REQ-17.1.1), "sha1" or "sha256"; an unknown value falls
+/// back to md5 so a config typo never breaks fingerprint production.
+fn fingerprint_digest_with(alg: &str, input: &str) -> String {
+    match alg.trim().to_ascii_lowercase().as_str() {
+        "sha1" => hex::encode(sha1::Sha1::digest(input.as_bytes())),
+        "sha256" => hex::encode(sha2::Sha256::digest(input.as_bytes())),
+        _ => md5_hex(input),
+    }
+}
+
 /// REQ-7.2.2/7.2.3: each field trimmed + lowercased, joined with '-'.
 pub fn windows_os_uid(os_version: &str, install_date: &str, hostname: &str, owner: &str) -> String {
     let norm = |s: &str| s.trim().to_lowercase();
-    md5_hex(&format!(
+    fingerprint_digest(&format!(
         "{}-{}-{}-{}",
         norm(os_version),
         norm(install_date),
@@ -35,26 +54,29 @@ pub fn windows_os_uid(os_version: &str, install_date: &str, hostname: &str, owne
 /// REQ-7.3.2/7.3.4: serial trimmed verbatim-case, BIOS UUID trimmed +
 /// uppercased, joined with '-'.
 pub fn hardware_uid(boot_serial: &str, bios_uuid: &str) -> String {
-    md5_hex(&format!(
+    fingerprint_digest(&format!(
         "{}-{}",
         boot_serial.trim(),
         bios_uuid.trim().to_uppercase()
     ))
 }
 
-/// REQ-7.4.1 service account: md5(lowercase "<provider>/<account>").
+/// REQ-7.4.1 service account: hash of lowercase "<provider>/<account>"
+/// (md5 by default; config crypto.fingerprint_hash selects the algorithm).
 pub fn service_account_uid(provider: &str, account: &str) -> String {
-    md5_hex(&format!("{}/{}", provider, account).to_lowercase().as_str())
+    fingerprint_digest(&format!("{}/{}", provider, account).to_lowercase().as_str())
 }
 
-/// REQ-7.4.1 local account: md5(lowercase "<hostname>/<username>").
+/// REQ-7.4.1 local account: hash of lowercase "<hostname>/<username>"
+/// (md5 by default; config crypto.fingerprint_hash selects the algorithm).
 pub fn local_account_uid(hostname: &str, username: &str) -> String {
-    md5_hex(&format!("{}/{}", hostname, username).to_lowercase().as_str())
+    fingerprint_digest(&format!("{}/{}", hostname, username).to_lowercase().as_str())
 }
 
-/// REQ-7.2.6: md5(lowercase uuid).
+/// REQ-7.2.6: hash of the lowercase uuid (md5 by default; config
+/// crypto.fingerprint_hash selects the algorithm).
 pub fn linux_rootfs_uid(root_uuid: &str) -> String {
-    md5_hex(&root_uuid.trim().to_lowercase())
+    fingerprint_digest(&root_uuid.trim().to_lowercase())
 }
 
 pub struct FingerprintEntry {
@@ -71,7 +93,7 @@ pub struct FingerprintEntry {
 enum Seg {
     /// A child element, kept VERBATIM (including any attributes, e.g.
     /// `<hash type="md5">...</hash>`, and self-closing `<x/>` forms) so a
-    /// merge re-render never loses data (REQ-7.6.6).
+    /// merge re-render never loses data .
     Elem {
         name: String,
         /// Inner text used only for the identical-vs-conflicting
@@ -236,7 +258,7 @@ fn parse_block_content(inner: &str) -> Option<Vec<Seg>> {
 /// Tolerant parser: extracts every direct `<fingerprint>` block (with its
 /// byte range in `doc`). Content that does not parse fails the whole parse
 /// (None) - the caller REFUSES to rewrite the document rather than risking
-/// data loss (REQ-3.4.4).
+/// data loss .
 fn parse_entries(doc: &str) -> Option<Vec<ParsedEntry>> {
     let mut out = Vec::new();
     let mut rest = doc;
@@ -317,7 +339,7 @@ pub enum UpsertOutcome {
     /// New (target,type,version) tuple: entry appended.
     Added,
     /// Same tuple, but at least one shared key carried a DIFFERENT value;
-    /// the existing value was kept (REQ-7.6.3). Carries the conflicting
+    /// the existing value was kept . Carries the conflicting
     /// key names. (New keys may also have been merged in the same call.)
     ConflictKept(Vec<String>),
 }
@@ -401,7 +423,7 @@ pub fn upsert_entry(root: &Path, entry: &FingerprintEntry) -> Result<UpsertOutco
 
     let entries = match parse_entries(&existing) {
         Some(v) => v,
-        // Unparseable existing document: refuse to destroy it (REQ-3.4.4).
+        // Unparseable existing document: refuse to destroy it .
         None => {
             return Err(RcmError(
                 "fingerprint.RCM.xml exists but does not parse; refusing to rewrite".into(),
@@ -436,11 +458,11 @@ pub fn upsert_entry(root: &Path, entry: &FingerprintEntry) -> Result<UpsertOutco
                         if cmp != v {
                             // Same key, different value: keep the EXISTING
                             // value, record the discrepancy for THIS key only
-                            // (REQ-7.6.3).
+                            // .
                             conflicts.push(k.clone());
                             let _ = logs::log(
                                 root,
-                                "rcm-server",
+                                &super::tool_stamp(),
                                 "fingerprint",
                                 "WARN",
                                 &format!(
@@ -537,6 +559,19 @@ mod tests {
         assert_eq!(
             linux_rootfs_uid("27a0727c-d9cb-c412-a618-9c573f9a015f"),
             "a098ec3e9cdd7183b6db428b64bdb7e0"
+        );
+    }
+
+    #[test]
+    fn fingerprint_hash_algorithm_dispatch() {
+        // md5 default and unknown-value fallback (v1 spec compatibility).
+        assert_eq!(fingerprint_digest_with("md5", "abc"), "900150983cd24fb0d6963f7d28e17f72");
+        assert_eq!(fingerprint_digest_with("crc32", "abc"), "900150983cd24fb0d6963f7d28e17f72");
+        // Explicit alternatives; names are case-insensitive.
+        assert_eq!(fingerprint_digest_with("sha1", "abc"), "a9993e364706816aba3e25717850c26c9cd0d89d");
+        assert_eq!(
+            fingerprint_digest_with("SHA256", "abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
     }
 
@@ -638,7 +673,7 @@ mod tests {
         assert_eq!(out, UpsertOutcome::Merged);
         let doc = read_doc(root);
         // The attribute-bearing element round-trips UNTOUCHED, and every
-        // key after it survives (REQ-7.6.6).
+        // key after it survives .
         assert!(
             doc.contains("<hash type=\"md5\">deadbeef</hash>"),
             "attribute-bearing child lost: {}",

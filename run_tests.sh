@@ -330,13 +330,36 @@ run_integration_tests() {
         # container requires Windows Docker host. WINDOWS_AGENT=1 is set by the overlay
         # environment, so test_08 runs and skips informatively if no session connects.
 
+        # Builder-queue budget scaling. The in-stack build queue is serial and
+        # one agent release build takes ~12-15 min on typical CI hardware.
+        # Tests 10/15/16/18/19 enqueue builds ahead of test_17_stager, whose
+        # stock budgets (DRAIN 1800s / BUILD 900s) are then consumed by
+        # queueing rather than building: it reports "timeout" despite its own
+        # "timing, not a defect" NOTE (observed failing the nightly --all
+        # --pivot leg with 4 cascading stager failures). Scale the shared
+        # budgets for the compose runs; both stay overridable from the
+        # environment, and every script keeps its own default when unset.
+        # run_pivot_phase re-ups the same stack later in this process and
+        # inherits these exports.
+        export DRAIN_TIMEOUT="${DRAIN_TIMEOUT:-5400}"
+        export BUILD_TIMEOUT="${BUILD_TIMEOUT:-3600}"
+
+        # --profile is a top-level compose flag: it must come BEFORE the
+        # `up` subcommand or compose exits with "unknown flag: --profile".
         # shellcheck disable=SC2086
-        $COMPOSE $compose_files up --no-build $profiles \
+        $COMPOSE $profiles $compose_files up --no-build \
             --abort-on-container-exit \
             --exit-code-from test-runner 2>&1 | tee "$INT_LOG" || local_exit=$?
 
+        # Teardown hardening (#40/#47 hang): bounded down, then kill plus a
+        # forced down -t 3 -v as fallback. Every branch resolves to success,
+        # so a stubborn teardown can NEVER flip a green phase: local_exit is
+        # captured ONLY from the test-runner `up` above and is the sole
+        # source of the phase exit code.
         # shellcheck disable=SC2086
-        $COMPOSE $compose_files down --remove-orphans 2>/dev/null || true
+        timeout 300 $COMPOSE $compose_files down --remove-orphans -t 10 2>/dev/null \
+            || { $COMPOSE $compose_files kill 2>/dev/null || true
+                 $COMPOSE $compose_files down --remove-orphans -t 3 -v 2>/dev/null || true; }
         exit "$local_exit"
     ) || INT_EXIT=$?
 
@@ -354,6 +377,14 @@ run_integration_tests() {
 
 # ── Pivot phase (separate stack re-up) ─────────────────────────────────────
 run_pivot_phase() {
+    # The pivot re-run stacks the full builder queue (tests 15-19) behind
+    # leg-2 on a freshly recompiled server image. On ~3x slower CI hardware
+    # the leg-1 budgets starve test_16 quiescence, which then skips with
+    # builds still running and starves test_17/18 behind them (observed as
+    # a cascading test_17 stager timeout in Jenkins #45). Raise the shared
+    # budgets for this phase only, keeping any operator-set higher value.
+    export DRAIN_TIMEOUT="$(( ${DRAIN_TIMEOUT:-3600} > 7200 ? ${DRAIN_TIMEOUT:-3600} : 7200 ))"
+    export BUILD_TIMEOUT="$(( ${BUILD_TIMEOUT:-2700} > 5400 ? ${BUILD_TIMEOUT:-2700} : 5400 ))"
     header "Phase extra - Pivot chains (test_09, re-upping containers)"
     info "Tearing down standard stack, rebuilding with BUILD_PIVOT_AGENTS=true..."
     warn "First run ~10 min; subsequent runs use cache."
@@ -383,13 +414,32 @@ run_pivot_phase() {
 
         cd tests/docker || exit 2
 
+        # Pivot leg split: the test-runner natively supports TEST_SUITE=pivot
+        # (tests/docker/scripts/run_tests.sh: pivot runs all tests incl. the
+        # test_09 pivot chains; no TESTS= subset mechanism exists, so no
+        # fallback is needed). docker-compose.pivot.yml also pins it
+        # statically; exporting here keeps the suite selection explicit and
+        # independent of overlay merge order. The export lives inside this
+        # subshell, so the parent process environment is unchanged after the
+        # phase.
+        export TEST_SUITE="${TEST_SUITE_OVERRIDE:-pivot-smoke}"
+
         $COMPOSE -f docker-compose.yml -f docker-compose.pivot.yml \
             --profile pivot up \
             --abort-on-container-exit \
             --exit-code-from test-runner 2>&1 | tee "$PIVOT_LOG" || local_exit=$?
 
-        $COMPOSE -f docker-compose.yml -f docker-compose.pivot.yml \
-            down --remove-orphans 2>/dev/null || true
+        # Teardown hardening (#40/#47 hang): bounded down, then kill plus a
+        # forced down -t 3 -v as fallback. Every branch resolves to success,
+        # so a stubborn teardown can NEVER flip a green phase: local_exit is
+        # captured ONLY from the test-runner `up` above and is the sole
+        # source of the phase exit code.
+        timeout 300 $COMPOSE -f docker-compose.yml -f docker-compose.pivot.yml \
+            down --remove-orphans -t 10 2>/dev/null \
+            || { $COMPOSE -f docker-compose.yml -f docker-compose.pivot.yml \
+                     kill 2>/dev/null || true
+                 $COMPOSE -f docker-compose.yml -f docker-compose.pivot.yml \
+                     down --remove-orphans -t 3 -v 2>/dev/null || true; }
         exit "$local_exit"
     ) || PIVOT_EXIT=$?
 

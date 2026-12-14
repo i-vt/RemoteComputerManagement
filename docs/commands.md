@@ -61,6 +61,9 @@ itself lives in `src/agent/handlers/mod.rs`.
 | `evasion:patch_etw` | Win | Patch EtwEventWrite -> return STATUS_SUCCESS |
 | `evasion:unhook_ntdll` | Win | Replace hooked ntdll .text with clean copy from disk |
 | `evasion:patch_all` | Win | Run all three patches in sequence |
+| `evasion:restore_etw` | Win | Restore EtwEventWrite original bytes (undo `evasion:patch_etw`) |
+| `evasion:restore_amsi` | Win | Restore AmsiScanBuffer original bytes (undo `evasion:patch_amsi`) |
+| `evasion:antidebug` | Win, Lin | Run the anti-debug battery (debugger attach via NtQueryInformationProcess/TracerPid, rdtsc timing, sandbox artifact scan) and return the structured report |
 | `evasion:syscall_check` | Win | Resolve and display syscall numbers + gadget address |
 | `evasion:encrypt_heap_aes` | Win | AES-256-GCM encrypt the process heap on demand; stores the key for the paired decrypt (see [Evasion](evasion.md)) |
 | `evasion:decrypt_heap_aes` | Win | Decrypt the heap with the stored key |
@@ -91,6 +94,26 @@ per-technique detail and OPSEC notes: [Persistence](persistence.md).
 | `persist:cron_remove <path>` | Lin, Mac | Remove crontab entry |
 | `persist:launchagent <label> <path>` | Mac | `~/Library/LaunchAgents` plist |
 | `persist:launchagent_remove <label>` | Mac | Remove LaunchAgent plist |
+
+Shadow-scheduler hidden-task persistence (hidden XML + restrictive SDDL,
+randomized naming, post-install verification telemetry) ships as the
+`persist_shadow` extension (`extensions/persistence_shadowscheduler.rhai`);
+see [Persistence](persistence.md).
+
+## Agent Lifecycle
+
+| Command | OS | Description |
+|---------|----|-------------|
+| `gate:status` | All | Single-instance gate / watchdog / self-defense state |
+| `dormancy:status` | All | Dormancy state (armed deadline, remaining seconds) |
+| `dormancy:sleep <spec>` | All | Suspend all C2 contact until a deadline: `+300` (seconds), `90m`/`2h`/`1d12h` (durations), or a unix timestamp. Wake sources: deadline, wake file, restart |
+| `dormancy:wake` | All | Clear an armed-but-not-yet-parked dormancy |
+| `elevate:status` | All | Current integrity level + the `elevate:auto` decision |
+| `elevate:auto <cmdline>` | Win | Pick the elevation method automatically (fodhelper chain from medium IL; explicit `token`/`runas` otherwise) |
+| `elevate:uac <cmdline>` | Win | fodhelper ms-settings hijack UAC bypass (no creds; restores the hijack key afterwards) |
+| `elevate:token <pid> <cmdline>` | Win | Token theft from a target process (elevated/SYSTEM context only) |
+| `elevate:runas <user> <pass> <cmdline>` | Win | `CreateProcessWithLogonW` fallback with explicit credentials |
+
 
 ## In-Memory Execution
 

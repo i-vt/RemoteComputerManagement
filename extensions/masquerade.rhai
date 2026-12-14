@@ -12,40 +12,40 @@
 // steps are skipped silently.
 //
 // TWO HARD LIMITS - know them before relying on this:
-//   1. A LIVE process cannot be renamed from userland. The process name
-//      comes from the image file; the currently running agent keeps its
-//      old name until the next start. The cutover handles this: the new
-//      name goes live when the detached child kills the old process and
-//      starts the new exe.
-//   2. Renaming does NOT change the hash. Defender cloud reputation
-//      follows content, not filename. A burned payload stays burned -
-//      this helps only against name-based signatures and eyeballs.
+// 1. A LIVE process cannot be renamed from userland. The process name
+// comes from the image file; the currently running agent keeps its
+// old name until the next start. The cutover handles this: the new
+// name goes live when the detached child kills the old process and
+// starts the new exe.
+// 2. Renaming does NOT change the hash. Defender cloud reputation
+// follows content, not filename. A burned payload stays burned -
+// this helps only against name-based signatures and eyeballs.
 //
 // SOURCE (what gets masqueraded), in order:
-//   1. arg 3 if given
-//   2. internal_self_path() - the process THIS extension runs inside
-//      (aborts with instructions if that turns out to be an interpreter
-//      such as powershell.exe - pass the real binary as arg 3)
+// 1. arg 3 if given
+// 2. internal_self_path() - the process THIS extension runs inside
+// (aborts with instructions if that turns out to be an interpreter
+// such as powershell.exe - pass the real binary as arg 3)
 //
 // DESTINATION: %LOCALAPPDATA%\Programs\<NEWNAME>\<NEWNAME>.exe - a fresh
 // per-user software dir, created if needed. Independent of any other
 // script's directories.
 //
 // Usage
-//   extension load masquerade                 (random name, full cutover)
-//   extension load masquerade WinSyncHost
-//   extension load masquerade WinSyncHost MyLabel [C:\path\to\binary.exe] [nokill]
+// extension load masquerade (random name, full cutover)
+// extension load masquerade WinSyncHost
+// extension load masquerade WinSyncHost MyLabel [C:\path\to\binary.exe] [nokill]
 //
-//   arg1  new process/file name (random if omitted)
-//   arg2  label - ONLY used to detect persist/watchdog to repoint
-//   arg3  explicit source binary (needed for in-memory agents)
-//   arg4  "nokill" -> copy/backdate/repoint only, no cutover
+// arg1 new process/file name (random if omitted)
+// arg2 label - ONLY used to detect persist/watchdog to repoint
+// arg3 explicit source binary (needed for in-memory agents)
+// arg4 "nokill" -> copy/backdate/repoint only, no cutover
 //
 // Return JSON
-//   { "result", "version", "source_path", "new_name", "new_path",
-//     "timestamps_applied", "timestamp_source", "task_updated",
-//     "watchdog_updated", "source_removed", "cutover",
-//     "process_name_note", "warnings" }
+// { "result", "version", "source_path", "new_name", "new_path",
+// "timestamps_applied", "timestamp_source", "task_updated",
+// "watchdog_updated", "source_removed", "cutover",
+// "process_name_note", "warnings" }
 
 // ── Config ────────────────────────────────────────────────────────────
 let NEWNAME = "";

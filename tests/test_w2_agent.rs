@@ -15,7 +15,7 @@ fn resp(id: u64, out: &str) -> CommandResponse {
     CommandResponse { request_id: id, output: out.to_string(), error: String::new(), exit_code: 0 }
 }
 
-// ── : quoted argument parsing ───────────────────────────────────────
+// ──: quoted argument parsing ───────────────────────────────────────
 
 #[test]
 fn split_shell_args_plain() {
@@ -40,7 +40,7 @@ fn split_shell_args_multiple_spaces_and_empty_quotes() {
     assert_eq!(v, vec!["a", "b"]);
 }
 
-// ── : Outbox bounds and attempt budget ─────────────────────────
+// ──: Outbox bounds and attempt budget ─────────────────────────
 
 #[test]
 fn outbox_drop_oldest_on_entry_bound() {
@@ -91,7 +91,7 @@ fn outbox_pop_tracks_bytes() {
     assert_eq!(o.len(), 1);
 }
 
-// ── : pivot listener ids, list, stop ───────────────────────────
+// ──: pivot listener ids, list, stop ───────────────────────────
 
 #[tokio::test]
 async fn pivot_listener_lifecycle() {
@@ -151,7 +151,7 @@ async fn pivot_link_ids_are_monotonic_across_listeners() {
     assert_ne!(ids[0], ids[1], "link ids from different listeners collided");
 }
 
-// ── : Rhai engine limits ────────────────────────────────────────────
+// ──: Rhai engine limits ────────────────────────────────────────────
 
 #[test]
 fn script_runs_normally_under_limits() {
@@ -175,7 +175,7 @@ fn runaway_script_is_aborted_not_wedged() {
     assert_eq!(out2, "alive");
 }
 
-// ── Wave 3 additions : Outbox FIFO/edge cases ───────────────────
+// ── Wave 3 additions: Outbox FIFO/edge cases ───────────────────
 
 #[test]
 fn outbox_fifo_order_and_empty_guards() {

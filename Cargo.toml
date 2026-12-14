@@ -10,9 +10,10 @@ edition = "2021"
 # when compiling agent binaries (client, client_dll, client_service, stager).
 # Register it here so plain `cargo check`/`cargo build` of the lib and the
 # server-side bins does not trip the unexpected_cfgs lint on the
-# `#[cfg(agent_build)]` gates in src/config.rs.
+# `#[cfg(agent_build)]` gates in src/config.rs. `dep_mem_only` is injected
+# the same way for --deps mem-only builds (see src/bin/builder.rs).
 [lints.rust]
-unexpected_cfgs = { level = "allow", check-cfg = ["cfg(agent_build)"] }
+unexpected_cfgs = { level = "allow", check-cfg = ["cfg(agent_build)", "cfg(dep_mem_only)"] }
 
 [lib]
 name = "rcm"
@@ -44,30 +45,73 @@ name = "builder"
 path = "src/bin/builder.rs"
 
 [features]
+# `default` keeps the FULL capability set ON so plain `cargo test` /
+# `cargo check` (dev machines, CI) compile and exercise everything without
+# extra flags. This is a DEV convenience only: the shipped agent profile is
+# decided by src/bin/builder.rs, which compiles with
+# `--no-default-features --features core` (skeleton) unless `--full` or
+# `--deps <csv>` is given. Never ship a bare `cargo build` agent.
+default = ["full"]
+
+# Full capability set (the pre-skeleton behavior). Named meta-feature so the
+# builder's `--full` flag and dev builds share one definition.
+full = ["dep-cred-native", "dep-injection", "dep-media", "dep-ps"]
+
+# Bare-minimum agent surface (the skeleton). Selected by the builder when
+# no --full/--deps flags are given; carries no optional capability group.
+core = []
+
+# TEST BUILDS ONLY: keep the Windows CONSOLE subsystem on the agent (a
+# console window/stdout shows on the desktop) so the smoke test can hold
+# it as a foreground child of a live ssh session. Selected by the
+# builder's --console flag. NEVER ship an agent built with this feature.
+console-subsystem = []
+
+# High-risk native capability groups (modular dependency surface). The
+# #[cfg(feature = "...")] gates compile the heavy implementation OUT of
+# the agent binary (fix/real-gating): with a group OFF the natives stay
+# registered but answer every call with a structured "DEP_MISSING:<dep
+# id>" error (see src/agent/scripting/depstub.rs), so extension scripts
+# fail at CALL time, never at load/parse time, and the group contributes
+# zero code/dependencies to the skeleton binary.
+dep-injection = []  # injection helpers + inmem PE exec (dep id "injectionpack")
+dep-media = ["dep:arboard"]      # mic/screenshot/clipboard native helpers (dep id "mediapack")
+dep-cred-native = ["dep:des"] # browser-crypto / dpapi / credential-file helpers (dep id "credpack")
+dep-ps = []         # PowerShell-backed exec natives exec_os/exec_os_timeout (dep id "psrunner")
+
 # Suppress ALL tracing callsite metadata (agent + deps) for shipped agents.
 # Passed by builder.rs as -F agent-quiet for non-debug builds only, so the
 # server and --debug agents keep their logs.
 agent-quiet = ["tracing/release_max_level_off", "log/release_max_level_off"]
+# Optional Solana dead-drop resolver (backup-C2 discovery via encrypted
+# memos in Solana transactions). Hand-rolled JSON-RPC over reqwest - no
+# solana-sdk dependency. Off by default; see src/agent/deaddrop.rs.
+dep-solana = []
 
 [dependencies]
+socket2 = { version = "0.6", features = ["all"] }
 hyper       = { version = "0.14", features = ["http1","server","client","runtime","tcp"] }
 log = "0.4"  # direct dep so agent-quiet can set its max-level filter
 # Async Core
 tokio = { version = "1", features = ["full"] }
 futures = "0.3"
 tokio-util = { version = "0.7", features = ["compat", "rt", "io"] }
+# WebSocket transport (WSS). No TLS feature: the TLS layer below it stays
+# tokio-rustls with the pinned private CA, exactly like the raw TLS transport.
+tokio-tungstenite = { version = "0.21", default-features = false, features = ["handshake"] }
 
 # Multiplexing
 yamux = "0.10"
 
 # Security & Utils
-rustls = "0.21"
-tokio-rustls = "0.24"
-rustls-pemfile = "1.0"
+rustls = { version = "0.23", default-features = false, features = ["ring", "logging", "std", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "logging"] }
+rustls-pemfile = "2"
 ed25519-dalek = { version = "2", features = ["rand_core"] }
 rand = "0.8"
 sha2 = "0.10"
 hmac = "0.12"
+hkdf = "0.12"
 base64 = "0.21"
 hex = "0.4"
 uuid = { version = "1.4", features = ["v4"] }
@@ -83,20 +127,24 @@ subtle = "2.5"
 
 # Database
 dashmap = "5"
-rusqlite = { version = "0.29", features = ["bundled"] }
+rusqlite = { version = "0.42", features = ["bundled"] }
 r2d2 = "0.8"
-r2d2_sqlite = "0.22"
+r2d2_sqlite = "0.37"
 
 # API Server
-axum = { version = "0.6", features = ["headers"] }
+axum = { version = "0.6", features = ["headers", "multipart"] }
 tower = { version = "0.4", features = ["util"] }
 tower-http = { version = "0.4", features = ["auth", "cors"] }
 http = "0.2"
-reqwest = { version = "0.11", default-features = false, features = ["blocking", "socks", "json", "rustls-tls", "multipart"] }  # rustls-tls: pure-Rust TLS (no OpenSSL C lib) - required for the fully-static musl agent
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "socks", "json", "rustls-tls", "multipart"] }  # rustls-tls: pure-Rust TLS (no OpenSSL C lib) - required for the fully-static musl agent
 rhai = { version = "1.16", features = ["sync"] }
 walkdir = "2"
 sys-info = "0.9"
 aes-gcm = "0.10"
+# XChaCha20-Poly1305: selectable dep-blob cipher for the dependency system
+# (RCM_DEP_CIPHER=xchacha20poly1305); AES-256-GCM stays the default.
+chacha20poly1305 = "0.10"
+ring = "0.17" # HKDF for the fast-channel key schedule (already in lock via rustls)
 aes = "0.8"
 cbc = { version = "0.1", features = ["alloc"] }
 flate2 = "1"
@@ -104,7 +152,7 @@ tar = "0.4"
 pbkdf2 = "0.12"
 sha1 = "0.10"
 zeroize = "1"
-zip = "0.6"
+zip = "9"
 # Force vendored (static) builds of compression C libraries. Without
 # this, bzip2-sys probes pkg-config on the build host and dynamically
 # links system libbz2 (SONAME libbz2.so.1.0, Debian-style) - which does
@@ -114,6 +162,11 @@ bzip2 = { version = "0.4", features = ["static"] }
 regex = "1"
 md-5 = "0.10"
 crc32fast = "1"
+# feat/a3-credcrypto: 3DES (DES-EDE3-CBC) for the legacy Firefox NSS
+# key4.db password entries. Pure-Rust RustCrypto crate on cipher 0.4, the
+# same cipher version the aes/cbc dependencies already pin. Optional: only
+# the dep-cred-native group (crednative.rs) links it (fix/real-gating).
+des = { version = "0.8", optional = true }
 
 # Builder Dependencies
 clap = { version = "4.4", features = ["derive"] }
@@ -174,6 +227,13 @@ tower       = { version = "0.4", features = ["util"] }
 #                      paths -Ztrim-paths removes from panic strings.
 # Panic-location strings additionally need nightly RUSTFLAGS injected by
 # builder.rs: -Zlocation-detail=none -Ztrim-paths (see rust-toolchain.toml).
+[profile.dev]
+# CI runs the full ~1400-test suite; full DWARF debuginfo (the default)
+# inflates the incremental target/ dir to ~28 GB inside the Docker test
+# volume - more than the CI host disk can hold across rebuilds. Level 1
+# keeps file:line info in panic backtraces while roughly halving the size.
+debug = 1
+
 [profile.release]
 opt-level = "z"
 lto = true
@@ -186,6 +246,9 @@ debug = false
 # fully-static musl builds: they would drag libxcb/libX11 C dependencies back
 # in. They are compiled on every target EXCEPT musl; the agent exposes stub
 # responses there instead (see media.rs / keylogger.rs cfg gates).
+# arboard (clipboard) is only used by the dep-media group, so it is optional
+# and compiled out of skeleton builds (fix/real-gating). screenshots stays
+# unconditional: the core stream/keylogger paths also capture frames.
 [target.'cfg(not(target_env = "musl"))'.dependencies]
 screenshots = "0.8"
-arboard = "3.2"
+arboard = { version = "3.2", optional = true }

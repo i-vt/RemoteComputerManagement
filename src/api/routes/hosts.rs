@@ -60,6 +60,58 @@ pub async fn list_hosts(State(state): State<Arc<ApiContext>>) -> Json<Vec<Sessio
     Json(dtos)
 }
 
+/// E7: remove a stale session/host record. Kills any proxy / rportfwd
+/// handles it owns, purges its cached command results, marks it inactive
+/// in the DB, and drops it from the live session map so it stops showing
+/// up in /api/hosts. The agent process itself (if still alive) is not
+/// touched - operators kill that separately.
+pub async fn delete_host(
+    State(state): State<Arc<ApiContext>>,
+    Extension(operator): Extension<OperatorInfo>,
+    Path(id): Path<u32>,
+) -> Response {
+    if !operator.can_execute() {
+        return (StatusCode::FORBIDDEN, Json(serde_json::json!({"error": "Insufficient permissions"}))).into_response();
+    }
+
+    if let Ok(conn) = state.db.get() {
+        database::audit_log(&conn, operator.id, &operator.username, "session_delete", Some(id), None);
+        database::set_session_active(&conn, id, false);
+    }
+
+    // Best-effort teardown of network handles owned by this session.
+    {
+        let mut rportfwds = state.rportfwds.lock().unwrap_or_else(|e| e.into_inner());
+        let keys: Vec<(u32, u16)> = rportfwds.iter()
+            .filter(|(k, _)| k.0 == id).map(|(k, _)| *k).collect();
+        for k in keys {
+            if let Some(h) = rportfwds.remove(&k) {
+                let _ = h.stop_tx.send(());
+            }
+        }
+    }
+    {
+        let mut proxies = state.proxies.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(h) = proxies.remove(&id) {
+            let _ = h.stop_tx.send(());
+        }
+    }
+    // Purge cached command/extension results for the session.
+    {
+        let mut results = state.results.lock().unwrap_or_else(|e| e.into_inner());
+        results.retain(|(sid, _), _| *sid != id);
+    }
+
+    match state.sessions.remove(&id) {
+        Some(_) => (StatusCode::OK, Json(serde_json::json!({
+            "status": "deleted", "session_id": id
+        }))).into_response(),
+        None => (StatusCode::NOT_FOUND, Json(serde_json::json!({
+            "error": "Session not found"
+        }))).into_response(),
+    }
+}
+
 pub async fn send_command(
     State(state): State<Arc<ApiContext>>,
     Extension(operator): Extension<OperatorInfo>,
@@ -173,11 +225,23 @@ pub async fn broadcast(
 // [NEW] Interactive File Browser Endpoint
 pub async fn browse_files(
     State(state): State<Arc<ApiContext>>,
+    Extension(operator): Extension<OperatorInfo>,
     Path(id): Path<u32>,
     Query(query): Query<BrowseQuery>,
 ) -> Response {
+    // Viewer role cannot task agents - even for a read-only directory listing.
+    if operator.is_viewer() {
+        return (StatusCode::FORBIDDEN, Json(serde_json::json!({"error": "Viewers cannot execute commands"}))).into_response();
+    }
+
     let path = query.path.unwrap_or_else(|| ".".to_string());
     let command = format!("fs:ls {}", path);
+
+    // Audit log the tasking (this path was previously unaudited).
+    if let Ok(conn) = state.db.get() {
+        database::audit_log(&conn, operator.id, &operator.username, "browse_files",
+            Some(id), Some(&command));
+    }
 
     let sender_option = {
         let sessions = &state.sessions;
@@ -312,14 +376,14 @@ pub async fn delete_note(
 // agent expects (`ext:load <base64_script_content>`).
 //
 // Rules:
-//   1. If the command does not start with "ext:load ", return unchanged.
-//   2. If the first argument is longer than 64 characters, assume it is already
-//      base64-encoded content and return unchanged.
-//   3. Otherwise treat the first argument as a bare script name using the
-//      shared module-name rules, canonicalize each match, and confine it to
-//      the search directory. Extra arguments are preserved verbatim.
-//   4. If no file is found, return unchanged so the agent produces a clear
-//      "Base64 Error" message rather than a silent no-op.
+// 1. If the command does not start with "ext:load ", return unchanged.
+// 2. If the first argument is longer than 64 characters, assume it is already
+// base64-encoded content and return unchanged.
+// 3. Otherwise treat the first argument as a bare script name using the
+// shared module-name rules, canonicalize each match, and confine it to
+// the search directory. Extra arguments are preserved verbatim.
+// 4. If no file is found, return unchanged so the agent produces a clear
+// "Base64 Error" message rather than a silent no-op.
 //
 // `search_dirs` is injected so tests can point at a temp directory without
 // touching the real ./extensions or ./modules folders.
@@ -596,7 +660,7 @@ pub(crate) fn is_valid_b64_alphabet(s: &str) -> bool {
 // in-memory accumulation of the full file on either side.
 //
 // The global DefaultBodyLimit::max(50 MB) comfortably covers each request:
-//   8 MB raw -> ~10.7 MB base64 -> ~10.7 MB JSON body (well under 50 MB)
+// 8 MB raw -> ~10.7 MB base64 -> ~10.7 MB JSON body (well under 50 MB)
 pub async fn upload_chunk(
     State(state): State<Arc<ApiContext>>,
     Extension(operator): Extension<OperatorInfo>,
@@ -628,13 +692,45 @@ pub async fn upload_chunk(
             Some(id), Some(&detail));
     }
 
-    // Wire format:
-    //   file:write_chunk|<batch_ts>|<path>|<chunk_idx>|<total_chunks>|<b64>
-    let command = format!("file:write_chunk|{}|{}|{}|{}|{}",
+    // Per-chunk integrity: append the SHA-256 of the decoded slice so the
+    // agent can verify before writing. Wire format:
+    // file:write_chunk|<batch_ts>|<path>|<chunk_idx>|<total_chunks>|<b64>|<sha256>
+    let chunk_sha256 = {
+        use base64::Engine as _;
+        match base64::engine::general_purpose::STANDARD.decode(payload.data_b64.as_bytes()) {
+            Ok(raw) => {
+                use sha2::Digest as _;
+                format!("{:x}", sha2::Sha256::digest(&raw))
+            }
+            // The alphabet check above should have caught this; fail closed.
+            Err(_) => return (StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({"error": "data_b64 does not decode"}))).into_response(),
+        }
+    };
+    let command = format!("file:write_chunk|{}|{}|{}|{}|{}|{}",
         payload.batch_ts, payload.path,
         payload.chunk_idx, payload.total_chunks,
-        payload.data_b64,
+        payload.data_b64, chunk_sha256,
     );
+        // /G1: queue-ack time scales with payload size and pivot
+        // depth (measured: 1MB ~16s and 3MB >30s through two
+        // hops, while a direct agent acks the same 3MB in ~1s). Size the
+        // wait accordingly; success still returns as soon as the ack lands.
+        let decoded_approx = (payload.data_b64.len() * 3 / 4) as u64;
+        let chain_depth = {
+            let sessions = &state.sessions;
+            let mut depth = 0u64;
+            let mut cur = sessions.get(&id).and_then(|s| s.parent_id);
+            while let Some(p) = cur {
+                depth += 1;
+                if depth >= 8 { break; }
+                cur = sessions.get(&p).and_then(|s| s.parent_id);
+            }
+            depth
+        };
+        let ack_timeout_secs = ((15 + (decoded_approx / (256 * 1024)) * 10) * (chain_depth + 1)).clamp(30, 300);
+        let ack_timeout = std::time::Duration::from_secs(ack_timeout_secs);
+        let (cb_tx, cb_rx) = oneshot::channel::<u64>();
 
     let sender_option = {
         let sessions = &state.sessions;
@@ -646,7 +742,7 @@ pub async fn upload_chunk(
         match try_send_session_command(id, &tx_channel, command, Some(cb_tx)) {
             true => {
                 match tokio::time::timeout(
-                    std::time::Duration::from_secs(30),
+                    ack_timeout,
                     cb_rx,
                 ).await {
                     Ok(Ok(req_id)) => (StatusCode::OK, Json(serde_json::json!({
@@ -659,7 +755,7 @@ pub async fn upload_chunk(
                     Ok(Err(_)) => (StatusCode::INTERNAL_SERVER_ERROR,
                         Json(serde_json::json!({"error": "Callback dropped"}))).into_response(),
                     Err(_) => (StatusCode::GATEWAY_TIMEOUT,
-                        Json(serde_json::json!({"error": "Command callback timed out (30s)"}))).into_response(),
+                        Json(serde_json::json!({"error": format!("Command callback timed out ({}s)", ack_timeout_secs)}))).into_response(),
                 }
             }
             false => (StatusCode::SERVICE_UNAVAILABLE,

@@ -50,8 +50,8 @@ fn zip_single_file_is_readable_with_correct_content() {
     let mut archive = open_zip(zip_dir(&dir));
     assert_eq!(archive.len(), 1, "archive should contain exactly one entry");
     let mut entry = archive.by_index(0).unwrap();
-    assert!(entry.name().contains("hello.txt"),
-        "entry name should contain 'hello.txt': {}", entry.name());
+    assert!(entry.name().map(|n| n.contains("hello.txt")).unwrap_or(false),
+        "entry name should contain 'hello.txt': {:?}", entry.name());
     let mut content = Vec::new();
     std::io::copy(&mut entry, &mut content).unwrap();
     assert_eq!(content, b"hello world");
@@ -69,7 +69,7 @@ fn zip_multiple_files_all_present() {
     let mut found: std::collections::HashSet<String> = Default::default();
     for i in 0..archive.len() {
         let entry = archive.by_index(i).unwrap();
-        found.insert(entry.name().to_string());
+        found.insert(entry.name().map(|n| n.to_string()).unwrap_or_default());
     }
     for name in &names {
         assert!(found.iter().any(|n| n.contains(name)),
@@ -103,7 +103,7 @@ fn zip_nested_directory_structure_preserved() {
     let mut archive = open_zip(bytes);
 
     let mut names: Vec<String> = (0..archive.len())
-        .map(|i| archive.by_index(i).unwrap().name().to_string())
+        .map(|i| archive.by_index(i).unwrap().name().map(|n| n.to_string()).unwrap_or_default())
         .collect();
     names.sort();
 

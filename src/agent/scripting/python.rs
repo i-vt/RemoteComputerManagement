@@ -3,21 +3,21 @@
 // Python bridge for the RHAI scripting engine.
 //
 // Design: subprocess-based rather than PyO3 embedding. This means:
-//   • No python3-dev headers needed at agent build time.
-//   • Works with whatever Python is installed on the target at runtime.
-//   • VENVs are real Python venvs - operator can install arbitrary packages.
+// • No python3-dev headers needed at agent build time.
+// • Works with whatever Python is installed on the target at runtime.
+// • VENVs are real Python venvs - operator can install arbitrary packages.
 //
 // Data exchange pattern:
-//   RHAI calls internal_python_in_venv_json(venv, code)
-//   Python script prints a single JSON line to stdout
-//   RHAI receives the JSON string -> use internal_json_get to extract fields
+// RHAI calls internal_python_in_venv_json(venv, code)
+// Python script prints a single JSON line to stdout
+// RHAI receives the JSON string -> use internal_json_get to extract fields
 //
 // Persistent session:
-//   internal_python_session_start(venv_path) -> session_id
-//   internal_python_session_exec(session_id, code) -> String
-//   internal_python_session_stop(session_id)
-//   The session keeps a Python subprocess alive between calls, amortising
-//   startup cost. Useful for iterative workflows.
+// internal_python_session_start(venv_path) -> session_id
+// internal_python_session_exec(session_id, code) -> String
+// internal_python_session_stop(session_id)
+// The session keeps a Python subprocess alive between calls, amortising
+// startup cost. Useful for iterative workflows.
 
 use rhai::Engine;
 use std::{
@@ -92,6 +92,26 @@ fn write_temp_script(code: &str) -> Result<PathBuf, String> {
     let path = std::env::temp_dir().join(format!("{}{}{}", aes_str!("rcm_"), Uuid::new_v4(), aes_str!(".py")));
     fs::write(&path, code).map_err(|e| format!("{}{}", aes_str!("Error writing temp script: "), e))?;
     Ok(path)
+}
+
+/// Execute Python code with the discovered system interpreter (temp-file
+/// staging, 60 s cap) and return combined stdout, or stderr when the
+/// script produced no stdout. Shared by the Rhai binding
+/// (internal_python_exec) and the dependency dispatcher (kind "py").
+pub fn exec_code(code: &str) -> String {
+    let interp = match find_python() {
+        Some(p) => p,
+        None    => return aes_str!("Error: Python not found on PATH"),
+    };
+    let tmp = match write_temp_script(code) {
+        Ok(p)  => p,
+        Err(e) => return e,
+    };
+    let (out, err, _) = run_cmd(
+        Path::new(&interp), &[tmp.to_str().unwrap_or("")], Duration::from_secs(60)
+    );
+    let _ = fs::remove_file(&tmp);
+    if !err.is_empty() && out.is_empty() { err } else { out }
 }
 
 /// Run an interpreter with a list of args; returns (stdout, stderr, exit_code).
@@ -178,19 +198,7 @@ pub fn register(engine: &mut Engine) {
     /// Execute Python code using the system interpreter.
     /// Returns combined stdout+stderr.
     engine.register_fn(&aes_str!("internal_python_exec"), |code: &str| -> String {
-        let interp = match find_python() {
-            Some(p) => p,
-            None    => return aes_str!("Error: Python not found on PATH"),
-        };
-        let tmp = match write_temp_script(code) {
-            Ok(p)  => p,
-            Err(e) => return e,
-        };
-        let (out, err, _) = run_cmd(
-            Path::new(&interp), &[tmp.to_str().unwrap_or("")], Duration::from_secs(60)
-        );
-        let _ = fs::remove_file(&tmp);
-        if !err.is_empty() && out.is_empty() { err } else { out }
+        exec_code(code)
     });
 
     /// Execute a Python script file with the system interpreter.
@@ -612,9 +620,9 @@ print(json.dumps(result))
 
     /// Install a curated set of offensive Python packages into a venv.
     /// tier: "minimal" | "standard" | "full"
-    ///   minimal: requests, cryptography, dnspython
-    ///   standard: + impacket, ldap3, paramiko, scapy
-    ///   full: + bloodhound, pypykatz, certipy-ad, pwntools
+    /// minimal: requests, cryptography, dnspython
+    /// standard: + impacket, ldap3, paramiko, scapy
+    /// full: + bloodhound, pypykatz, certipy-ad, pwntools
     engine.register_fn(&aes_str!("internal_python_install_offensive"), |venv_path: &str, tier: &str| -> String {
         let pip = venv_pip(venv_path);
         if !pip.exists() { return format!("{}{}", aes_str!("Error: pip not found in venv "), venv_path); }
@@ -646,7 +654,7 @@ print(json.dumps(result))
         // try_load: script fns also run in unit-test binaries where no
         // embedded config exists and load() would exit the process.
         if crate::agent::config::try_load().map(|c| c.debug).unwrap_or(false) {
-            eprintln!("{}{}", aes_str!("[Python] "), msg);
+            crate::debug_eprintln!("{}{}", aes_str!("[Python] "), msg);
         }
     });
 
@@ -658,11 +666,11 @@ print(json.dumps(result))
 // Python installation - called from register() at the bottom of the file.
 //
 // Strategy (attempted in order):
-//   1. System already has Python -> return its path immediately.
-//   2. Portable install already exists at install_dir -> return that path.
-//   3. OS package manager (apt/yum/dnf/pacman/apk/brew/winget) - may need root.
-//   4. python-build-standalone - pre-compiled portable binary downloaded from
-//      GitHub, extracted into install_dir. No root, no compilation, ~50 MB.
+// 1. System already has Python -> return its path immediately.
+// 2. Portable install already exists at install_dir -> return that path.
+// 3. OS package manager (apt/yum/dnf/pacman/apk/brew/winget) - may need root.
+// 4. python-build-standalone - pre-compiled portable binary downloaded from
+// GitHub, extracted into install_dir. No root, no compilation, ~50 MB.
 // ═════════════════════════════════════════════════════════════════════════════
 
 // ── Portable-install helpers ──────────────────────────────────────────────────
@@ -755,7 +763,7 @@ fn install_portable_python(install_dir: &str) -> Result<String, String> {
     let tarball = std::env::temp_dir().join(format!("{}{}{}", aes_str!("rcm_pbs_"), Uuid::new_v4(), aes_str!(".tar.gz")));
     let bytes = download_to_file(&url, &tarball)?;
     if crate::agent::config::load().debug {
-        eprintln!("{}{}{}{}", aes_str!("[python-install] downloaded "), bytes, aes_str!(" bytes from "), url);
+        crate::debug_eprintln!("{}{}{}{}", aes_str!("[python-install] downloaded "), bytes, aes_str!(" bytes from "), url);
     }
     extract_tarball(&tarball, install_dir)?;
     let _ = fs::remove_file(&tarball);
@@ -868,8 +876,8 @@ pub fn register_python_install(engine: &mut Engine) {
     /// Return the path to a working Python interpreter, installing one if needed.
     ///
     /// install_dir: directory where a portable Python will be placed if nothing
-    ///              else works, e.g. "/tmp/.rcm_py_runtime" or "%TEMP%\rcm_py".
-    ///              If Python is already on PATH, this directory is never used.
+    /// else works, e.g. "/tmp/.rcm_py_runtime" or "%TEMP%\rcm_py".
+    /// If Python is already on PATH, this directory is never used.
     engine.register_fn(&aes_str!("internal_python_ensure"), |install_dir: &str| -> String {
         // 1. Already on PATH?
         if let Some(p) = find_python() { return p; }

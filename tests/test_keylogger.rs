@@ -3,15 +3,21 @@
 // Unit tests for src/agent/keylogger.rs - buffer management only.
 //
 // The OS-level keyboard/clipboard hooks are deliberately NOT called here:
-//   • start() installs a system hook on Windows that would interfere with
-//     the test runner's own input handling.
-//   • On Linux/macOS start() returns early (unsupported), so the hook path
-//     is a no-op anyway.
+// • start() installs a system hook on Windows that would interfere with
+// the test runner's own input handling.
+// • On Linux/macOS start() returns early (unsupported), so the hook path
+// is a no-op anyway.
 //
 // Instead we test the buffer initialisation, read/write, and get_logs()
 // path - the logic that runs on every platform regardless of OS support.
 
 use rcm::agent::keylogger;
+
+// The keylogger buffer is a process-global OnceLock<Arc<Mutex<String>>>:
+// every test in this binary shares it, so the default parallel test
+// threads race (one test overwrites the exact content another asserts
+// on). Serialize all tests in this file behind one lock.
+static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Buffer management
@@ -19,6 +25,7 @@ use rcm::agent::keylogger;
 
 #[test]
 fn init_buffer_returns_arc_mutex_string() {
+    let _serial = TEST_LOCK.lock().unwrap();
     let buf = keylogger::init_buffer();
     // Verify we can lock and write to it.
     {
@@ -31,6 +38,7 @@ fn init_buffer_returns_arc_mutex_string() {
 
 #[test]
 fn get_buffer_returns_some_after_init() {
+    let _serial = TEST_LOCK.lock().unwrap();
     // init_buffer installs the global buffer via OnceLock.
     let _buf = keylogger::init_buffer();
     let maybe_buf = keylogger::get_buffer();
@@ -39,6 +47,7 @@ fn get_buffer_returns_some_after_init() {
 
 #[test]
 fn get_logs_returns_string_after_init() {
+    let _serial = TEST_LOCK.lock().unwrap();
     keylogger::init_buffer();
     let logs = keylogger::get_logs();
     // Logs may be empty or contain prior content - just verify no panic and
@@ -48,6 +57,7 @@ fn get_logs_returns_string_after_init() {
 
 #[test]
 fn write_to_buffer_readable_via_get_buffer() {
+    let _serial = TEST_LOCK.lock().unwrap();
     let buf = keylogger::init_buffer();
     {
         let mut guard = buf.lock().unwrap();
@@ -67,6 +77,7 @@ fn write_to_buffer_readable_via_get_buffer() {
 
 #[test]
 fn init_buffer_is_idempotent() {
+    let _serial = TEST_LOCK.lock().unwrap();
     // Calling init_buffer twice should not panic (OnceLock semantics).
     let _buf1 = keylogger::init_buffer();
     let _buf2 = keylogger::init_buffer();
@@ -86,6 +97,7 @@ fn init_buffer_is_idempotent() {
 
 #[test]
 fn start_does_not_panic() {
+    let _serial = TEST_LOCK.lock().unwrap();
     // On Linux/macOS this returns "Not supported" or similar.
     // On Windows (in CI without a real session) it may also fail gracefully.
     // We only verify it doesn't panic.
@@ -95,6 +107,7 @@ fn start_does_not_panic() {
 
 #[test]
 fn stop_after_start_does_not_panic() {
+    let _serial = TEST_LOCK.lock().unwrap();
     keylogger::start();
     let result = keylogger::stop();
     let _: &str = &result;
@@ -102,6 +115,7 @@ fn stop_after_start_does_not_panic() {
 
 #[test]
 fn get_logs_after_start_stop_returns_string() {
+    let _serial = TEST_LOCK.lock().unwrap();
     keylogger::init_buffer();
     keylogger::start();
     // Let it run for a trivially short time.
@@ -118,6 +132,7 @@ fn get_logs_after_start_stop_returns_string() {
 
 #[test]
 fn buffer_is_thread_safe() {
+    let _serial = TEST_LOCK.lock().unwrap();
     let buf = keylogger::init_buffer();
     let handles: Vec<_> = (0..4).map(|i| {
         let b = buf.clone();

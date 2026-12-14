@@ -4,7 +4,7 @@
 // commands here, the agent claims and executes the batch on its next
 // check-in, and results land back on the same task rows.
 // API: POST /api/hosts/:id/queue, GET /api/hosts/:id/tasks,
-//      DELETE /api/hosts/:id/tasks/:task_id
+// DELETE /api/hosts/:id/tasks/:task_id
 window.TaskQueue = {
 
     // Populate the session dropdown from the live host list and load tasks.

@@ -3,7 +3,7 @@
 A modular command-and-control framework written in Rust, built for authorized red team operations.
 
 ![Rust](https://img.shields.io/badge/rust-nightly--2026--08--22-orange)
-![Tests](https://img.shields.io/badge/tests-1370%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-1405%20passing-brightgreen)
 ![License](https://img.shields.io/badge/license-MIT-blue)
 
 <img width="1914" height="989" alt="image" src="https://github.com/user-attachments/assets/3abf70b0-948f-43ff-a3c3-0634f08e8684" />
@@ -13,14 +13,14 @@ A modular command-and-control framework written in Rust, built for authorized re
 
 - **Multi-transport** - Raw TLS, TCP, named pipes, HTTP(S) with proxy support
 - **Malleable profiles** - Traffic shaping to mimic legitimate services (Slack, Google Drive, CDN); 5 pre-built traffic profiles
-- **SNI/ALPN overrides** - Control TLS ClientHello fields independently of the C2 host; domain-fronting ready
+- **SNI/ALPN overrides** - Control TLS ClientHello fields independently of the C2 host. Note: the agent pins the private RCM CA, so the override works as SNI masquerade against your own certificates - true CDN domain-fronting (presenting a publicly-trusted front domain) is only possible on the HTTP(S) transport
 - **Fallback resilience** - 4 strategies (priority, round-robin, random, failover) with per-endpoint malleable profiles; 8 pre-built templates
 - **Domain generation** - Seed-based DGA injects algorithmically-derived fallback domains per time window
 - **Hibernation mode** - Dweller model: agent connects, claims a task batch, executes, disconnects, sleeps; no persistent socket
-- **Chunked file transfer** - SHA-256-verified chunked upload and download; handles files over 1 GB with constant RAM usage
+- **Chunked file transfer** - SHA-256-verified chunked upload and download (every chunk carries its digest, verified on receipt before any write; the final download chunk also carries the whole-file digest, re-checked against the assembled file, and uploads report the whole-file sha256); handles files over 1 GB with constant RAM usage
 - **RCM data collection** - Exfiltrated files, screenshots, and keylogs are packaged per target per the RCM Data Collection & Packaging spec (v2.1): reconstructed target paths under `downloads/`, XML metadata sidecars in `downloads.metadata/`, machine fingerprints, hash-chained chain-of-custody log, and SHA-256 package manifests with seal/verify API (`POST /api/rcm/seal`, `POST /api/rcm/verify`)
 - **Loot browser** - Panel-side file browser over the RCM packages with streaming ZIP download of entire folders (no memory buffering)
-- **Extensions** - Agent-side Rhai scripts pushed via `ext:load`; 31 built-in extensions including `auto_persist`, a credential pack (browsers, DPAPI, cloud/SSH secrets), injection chains, recon, and crypters. The agent-side engine exposes 187 native functions
+- **Extensions** - Agent-side Rhai scripts pushed via `ext:load`; 36 built-in extensions including `auto_persist`, a credential pack (browsers, DPAPI, cloud/SSH secrets), injection chains, recon, and crypters. The agent-side engine exposes 187 native functions
 - **Modules** - Server-side Rhai scripts with 3 native bindings (`send_c2_command`, `send_c2_extension`, `random_hex_key`); run per session via the API, on session events, or broadcast to all sessions
 - **Python bridge** - Portable CPython bootstrap, venvs, offensive-package installs, and persistent Python sessions from inside Rhai extensions
 - **Script manager** - Create, edit, and delete extensions and modules live from the panel; no filesystem access required
@@ -28,11 +28,11 @@ A modular command-and-control framework written in Rust, built for authorized re
 - **Dynamic listeners** - Create, start, and stop listeners from the panel without server restart
 - **Job system** - Background task execution with streamed partial output
 - **Topology planner** - Passive network-interface analysis to rank pivot candidates toward a target IP/CIDR
-- **In-memory execution** - PE loader, BOF runner, .NET CLR hosting
+- **In-memory execution** - PE loader and BOF runner are fully in-memory; .NET CLR hosting is real COM hosting (mscoree → ICLRRuntimeHost) and stages b64 payloads to a randomized temp file because ExecuteInDefaultAppDomain is path-based
 - **Shellcode output** - sRDI-style reflective conversion of the agent DLL to position-independent `.bin` (`--format shellcode`); raw, base64, C-array, or hex encodings. Also donut, OEP sRDI (`pe_to_shellcode`), PIC from C source (`pic_c`), and composable `--pipeline` stage chains
 - **Stager** - Minimal (~50 KB) downloader that fetches the full agent over HTTP(S) from `/stage/<build_id>` with per-build HMAC authentication
 - **Execution guardrails** - Build-time target lock-in: domain/hostname glob matching, active-hours window, no-SYSTEM exit, parent-process allow-list (`--valid-parents`), VM/sandbox artifact check (`--allow-vm` to opt out)
-- **Egress proxy** - Per-build explicit proxy (`--proxy-url/--proxy-user/--proxy-pass`) or per-endpoint overrides in fallback files
+- **Egress proxy** - Per-build explicit proxy (`--proxy-url/--proxy-user/--proxy-pass`) or per-endpoint overrides in fallback files. Only the HTTP(S) polling transport routes through the proxy (HTTP CONNECT); raw TLS/TCP/named-pipe transports connect directly
 - **Process migration** - Spawn or inject into another process
 - **Evasion** - AMSI/ETW patching, ntdll unhooking, direct/indirect syscalls, heap encryption (AES-256-GCM), fiber-based stack spoofing
 - **Artifact management** - Timestomping, secure deletion, NTFS alternate data streams read/write
@@ -133,14 +133,14 @@ See [`docs/`](docs/README.md):
 - [Deployment](docs/deployment.md) - server setup and first run
 - [Builder Guide](docs/builder.md) - compiling agents for each platform
 - [Operator Guide](docs/operator-guide.md) - workflows and OPSEC notes
-- [Command Reference](docs/commands.md) - all 68 agent commands
-- [API Reference](docs/api.md) - 60 REST endpoints
+- [Command Reference](docs/commands.md) - all 67 agent commands
+- [API Reference](docs/api.md) - 73 REST endpoints
 - [Extensions](docs/extensions.md) - writing Rhai scripts (187 native functions agent-side, 3 module bindings)
 - [Persistence](docs/persistence.md) - auto_persist extension: Windows and Linux techniques
 - [Fallback & DGA](docs/fallback.md) - multi-host resilience templates and domain generation
 - [Evasion](docs/evasion.md) - defense bypass techniques
 - [Panel Guide](docs/panel.md) - UI walkthrough and keyboard shortcuts
-- [Testing](docs/testing.md) - 1300+ Rust tests plus 18 Docker end-to-end scripts
+- [Testing](docs/testing.md) - 1400+ Rust tests plus 19 Docker end-to-end scripts
 
 ## Project Structure
 
@@ -167,11 +167,11 @@ src/
 panel/
 ├── index.html # single-page app (16 pages)
 └── js/               # per-page modules, router, extensions manager, loot browser
-extensions/           # 31 built-in Rhai agent-side scripts
-modules/              # 13 server-side Rhai modules
+extensions/           # 36 built-in Rhai agent-side scripts
+modules/              # 15 server-side Rhai modules
 fallback_profiles/    # 8 pre-built fallback JSON templates
 traffic_profiles/     # 5 malleable C2 traffic profiles
-tests/                # 43 Rust test files (integration + spec/regression)
+tests/                # 44 Rust test files (integration + spec/regression)
 │   └── docker/       # 18 end-to-end scripts against a live stack
 tools/                # string_audit.sh, dga_precompute.py, PE stub helpers
 docs/                 # full documentation
@@ -193,7 +193,12 @@ docs/                 # full documentation
 ./run_tests.sh --all --pivot
 ```
 
-Last recorded full run (`tests/results/last.json`): 1108 unit tests passed, 262 integration checks passed, 0 failed. That covers 767 inline `#[cfg(test)]` tests across `src/`, 636 tests in the 43 files under `tests/`, and the 18 Docker end-to-end scripts (`test_01`-`test_18`). Platform-gated tests (Windows-only paths) account for the difference between the attribute count and the recorded pass count.
+The Jenkins pipeline (`Jenkinsfile`) additionally runs a `Security Audit`
+stage (`cargo audit`). That stage requires [cargo-audit](https://github.com/rustsec/rustsec)
+(`cargo install cargo-audit`) on the build agent; without it the stage fails
+at the tool-lookup step, not on any finding.
+
+Last recorded full run (`tests/results/last.json`): 1108 unit tests passed, 262 integration checks passed, 0 failed. That covers 768 inline `#[cfg(test)]` tests across `src/`, 640 tests in the 44 files under `tests/`, and the 19 Docker end-to-end scripts (`test_01`-`test_19`).
 
 ## Contributors
 

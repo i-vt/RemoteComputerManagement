@@ -2,9 +2,9 @@
 //
 // Binary-leak proof and end-to-end check for the strcrypt compile-time
 // string cryptor:
-//   1. A record built byte-for-byte like the aes_str! expansion must not
-//      contain the plaintext anywhere (ciphertext || nonce || iv || tag).
-//   2. The real macro must round-trip through the runtime decryptor.
+// 1. A record built byte-for-byte like the aes_str! expansion must not
+// contain the plaintext anywhere (ciphertext || nonce || iv || tag).
+// 2. The real macro must round-trip through the runtime decryptor.
 
 use rcm::strcrypt_rt;
 use strcrypt::aes_str;

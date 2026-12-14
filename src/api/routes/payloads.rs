@@ -5,7 +5,7 @@
 // path plus a randomized BENIGN file name (the original extension is kept).
 // The artifact is then served publicly - no API key - at
 //
-//     GET /dl/<token>/<name>
+// GET /dl/<token>/<name>
 //
 // so an operator can hand the link to a target-side stager (or a curious
 // "IT department") without exposing the panel or an operator credential.

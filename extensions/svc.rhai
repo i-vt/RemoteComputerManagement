@@ -1,11 +1,11 @@
 // svc.rhai - Windows service control helper.
 //
 // Usage:
-//   svc list                                  -> JSON array of services
-//   svc start  <name>
-//   svc stop   <name>
-//   svc create <name> <display> <binary_path>  -> auto-start service
-//   svc delete <name>
+// svc list -> JSON array of services
+// svc start <name>
+// svc stop <name>
+// svc create <name> <display> <binary_path> -> auto-start service
+// svc delete <name>
 //
 // Service control is Windows-only; bail early with an honest message
 // elsewhere.

@@ -5,12 +5,12 @@
 // verify end-to-end behaviour: base64 encode -> chunk -> reconstruct on disk.
 //
 // Structure:
-//   - Helper utilities
-//   - Single-chunk round-trips
-//   - Multi-chunk assembly (exact boundary, remainder, large files)
-//   - Idempotency and overwrite semantics
-//   - Ordering sensitivity (documents expected wrong-output for out-of-order)
-//   - Concurrent uploads to the same agent (different batch IDs)
+// - Helper utilities
+// - Single-chunk round-trips
+// - Multi-chunk assembly (exact boundary, remainder, large files)
+// - Idempotency and overwrite semantics
+// - Ordering sensitivity (documents expected wrong-output for out-of-order)
+// - Concurrent uploads to the same agent (different batch IDs)
 
 use rcm::agent::handlers::files::handle_file_write_chunked;
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};

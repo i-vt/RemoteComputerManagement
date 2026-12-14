@@ -1,0 +1,36 @@
+# cargo audit policy for RCM.
+#
+# Every entry below is a consciously accepted risk with a documented
+# reason. Do not add new entries without the same level of detail.
+# Goal: this list shrinks over time, never grows.
+
+[advisories]
+ignore = [
+    # h2 0.3.x unbounded empty DATA frames (low-severity DoS, needs an
+    # HTTP/2 peer). h2 enters the lockfile only as hyper 0.14's optional
+    # dependency — RCM enables hyper features http1/server/client/runtime/
+    # tcp and NOT "http2", so the h2 crate is never compiled into any RCM
+    # binary (server, agent, or tools). There is no patched 0.3 release;
+    # removal requires the axum 0.6 -> 0.8 / hyper 0.14 -> 1.x migration.
+    "RUSTSEC-2026-0258",
+
+    # quick-xml: billion-laughs / oversized-entity amplification in the
+    # streaming reader. The only reverse dependencies in this tree are
+    # wayland-scanner 0.30 (build-time protocol code generator) and
+    # xcb 1.7 via the `arboard`/`screenshots` stack — Linux non-musl
+    # targets only. Both parse trusted, crate-bundled Wayland/XCB
+    # protocol XML at build time; no RCM code path feeds network- or
+    # agent-supplied XML into quick-xml, so the vulnerable parser is
+    # unreachable with attacker-controlled input. Upgrading the
+    # wayland/xcb stack solely for this is disproportionate churn.
+    "RUSTSEC-2026-0194",
+    "RUSTSEC-2026-0195",
+    # memmap2 0.7.1 (via libwayshot 0.2.0 -> screenshots 0.8.10): RUSTSEC-2026-0186
+    # (unchecked pointer offset) is fixed only in >=0.9.11; the 0.7 line is
+    # unmaintained and libwayshot pins it. Reachable only through the Wayland
+    # screen-capture path (compositor frame buffer, fixed-size trusted reads
+    # from the compositor, never attacker-controlled mmap offsets). The 0.9
+    # line in this lock is already >=0.9.11. Same screenshots-stack tradeoff
+    # as the quick-xml entries above; revisit if libwayshot cuts a release.
+    "RUSTSEC-2026-0186",
+]

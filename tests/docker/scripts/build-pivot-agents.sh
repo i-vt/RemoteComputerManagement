@@ -26,7 +26,10 @@ build_agent() {
 
     echo "[pivot] Building ${name} → ${host}:${port} (${platform})"
     rm -f dist/exe_*
+    # --ci-profile: CI compile profile (thin-local LTO, codegen-units=16).
+    # Requires a builder binary built with the --ci-profile flag.
     "$BUILDER" \
+        --ci-profile \
         --host "$host" --port "$port" \
         --transport tcp-plain \
         --platform "$platform" \

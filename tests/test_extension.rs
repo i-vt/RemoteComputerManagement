@@ -12,16 +12,16 @@
 //
 // Coverage
 // ──────────────────────────────────────────────────────────────────────
-//  safe_name : see inline unit tests in extensions.rs
-//  list_extensions : empty dir, populated dir, non-rhai files filtered
-//  get_extension : 200 + content, 404 for missing, 400 for traversal
-//  put_extension (admin) : creates file, overwrites, 400 for bad names
-//  put_extension (viewer) : 403 for viewer role
-//  delete_extension (admin) : 204 + file gone, 404 for missing
-//  delete_extension (viewer): 403 for viewer role
-//  modules (GET/PUT/DELETE) : same structure, separate directory
-//  /api/modules list : existing list_modules handler unaffected
-//  middleware ?key= param : accepted on /api/loot/zip, rejected elsewhere
+// safe_name: see inline unit tests in extensions.rs
+// list_extensions: empty dir, populated dir, non-rhai files filtered
+// get_extension: 200 + content, 404 for missing, 400 for traversal
+// put_extension (admin): creates file, overwrites, 400 for bad names
+// put_extension (viewer): 403 for viewer role
+// delete_extension (admin): 204 + file gone, 404 for missing
+// delete_extension (viewer): 403 for viewer role
+// modules (GET/PUT/DELETE): same structure, separate directory
+// /api/modules list: existing list_modules handler unaffected
+// middleware ?key= param: accepted on /api/loot/zip, rejected elsewhere
 
 use axum::{
     Router,
@@ -32,7 +32,9 @@ use axum::{
 };
 use tower::ServiceExt;  // .oneshot()
 use serde_json::Value;
+use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 use rcm::api::routes::extensions::{
     list_extensions, get_extension,
@@ -40,6 +42,43 @@ use rcm::api::routes::extensions::{
     get_module, put_module, delete_module,
 };
 use rcm::api::middleware::OperatorInfo;
+use rcm::api::state::ApiContext;
+use rcm::server::listeners::ListenerManager;
+
+/// PUT/DELETE handlers audit to the server database (audit-gap fix), so
+/// the test router must provide a real ApiContext with an audit_log table.
+fn test_ctx() -> Arc<ApiContext> {
+    let path = format!("/tmp/rcm_ext_{}.db", uuid::Uuid::new_v4());
+    let manager = r2d2_sqlite::SqliteConnectionManager::file(&path)
+        .with_init(|c| c.execute_batch(
+            "PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;"
+        ));
+    let pool = r2d2::Pool::builder().max_size(2).build(manager).unwrap();
+    pool.get().unwrap().execute_batch(
+        "CREATE TABLE IF NOT EXISTS audit_log (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, operator_id INTEGER,
+            operator_name TEXT, action TEXT NOT NULL, target_session INTEGER,
+            details TEXT, timestamp TEXT NOT NULL
+         );"
+    ).unwrap();
+    let sessions: rcm::common::SharedSessions = Arc::new(dashmap::DashMap::new());
+    let results = Arc::new(Mutex::new(HashMap::new()));
+    let mgr = ListenerManager::new(
+        pool.clone(), sessions.clone(), results.clone(), vec![], vec![], vec![],
+    );
+    Arc::new(ApiContext {
+        sessions,
+        db: pool,
+        results,
+        proxies: Arc::new(Mutex::new(HashMap::new())),
+        rportfwds: Arc::new(Mutex::new(HashMap::new())),
+        listener_mgr: Arc::new(tokio::sync::Mutex::new(mgr)),
+        login_limiter: Arc::new(Mutex::new(HashMap::new())),
+        build_jobs: Arc::new(Mutex::new(HashMap::new())),
+        payload_links: Arc::new(Mutex::new(HashMap::new())),
+        dl_limiter: Arc::new(Mutex::new(HashMap::new())),
+    })
+}
 
 // ── Test fixtures / helpers ────────────────────────────────────────────────────
 
@@ -59,6 +98,7 @@ fn ext_router(op: OperatorInfo) -> Router {
                                         .put(put_extension)
                                         .delete(delete_extension))
         .layer(Extension(op))
+        .with_state(test_ctx())
 }
 
 /// Builds a router for module per-file CRUD.
@@ -68,6 +108,7 @@ fn mod_router(op: OperatorInfo) -> Router {
                                      .put(put_module)
                                      .delete(delete_module))
         .layer(Extension(op))
+        .with_state(test_ctx())
 }
 
 /// Unique fixture name: avoids collisions when tests run in parallel, and
@@ -207,14 +248,14 @@ async fn get_extension_traversal_is_blocked() {
     ensure_cwd();
     // Two distinct paths through traversal blocking:
     //
-    // A) URL-encoded slash "..%2Fetc_passwd"  -> router sees one segment,
-    //    Path extractor decodes to "../etc_passwd", safe_name() -> false -> 400.
+    // A) URL-encoded slash "..%2Fetc_passwd" -> router sees one segment,
+    // Path extractor decodes to "../etc_passwd", safe_name() -> false -> 400.
     //
-    // B) Literal slash "sub/script" or "../etc_passwd"  -> the HTTP stack
-    //    (hyper) normalises the path before routing: "../" collapses a
-    //    segment and "/" splits into two segments - neither form matches
-    //    /api/extensions/:name, so the router returns 404 before the handler
-    //    is even called.
+    // B) Literal slash "sub/script" or "../etc_passwd" -> the HTTP stack
+    // (hyper) normalises the path before routing: "../" collapses a
+    // segment and "/" splits into two segments - neither form matches
+    // /api/extensions/:name, so the router returns 404 before the handler
+    // is even called.
     //
     // Both outcomes correctly block the traversal; the assertion accepts either.
     for bad in ["../etc_passwd", "..%2Fetc_passwd", "sub/script"] {

@@ -1,7 +1,7 @@
 // ./src/rcm/counters.rs
-// Unified duplicate-file / counter policy (REQ-3.4). Allocation is always
+// Unified duplicate-file / counter policy . Allocation is always
 // atomic: create-exclusive (create_new / O_EXCL) try-and-increment per
-// REQ-3.4.5, never list-then-create - a later atomic rename would otherwise
+// , never list-then-create - a later atomic rename would otherwise
 // silently replace an earlier winner, violating REQ-3.4.4.
 
 use std::fs::{File, OpenOptions};
@@ -141,7 +141,7 @@ mod tests {
 
     #[test]
     fn threaded_allocation_is_unique() {
-        // REQ-3.4.5 fixture: 8 threads x 50 files, all names distinct.
+        // fixture: 8 threads x 50 files, all names distinct.
         // tool_file keeps names short (the REQ-3.4.3 ".1.1..." suffix chain
         // would legitimately exceed NAME_MAX after ~125 duplicates).
         let dir = tempfile::tempdir().unwrap();

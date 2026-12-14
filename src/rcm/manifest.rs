@@ -2,7 +2,7 @@
 // Package manifest (Section 17.2): one <entry> per package file with
 // path/size/sha256, sorted by path. Generation 0 seals the package; later
 // generations (manifest.RCM.<n>.xml) cover post-seal modifications while
-// prior generations are preserved (REQ-17.2.6).
+// prior generations are preserved .
 
 use std::path::{Path, PathBuf};
 
@@ -12,7 +12,7 @@ use super::package::{is_chunk_slot_name, RcmError};
 use super::xml;
 
 fn sha256_file(path: &Path) -> Result<String, RcmError> {
-    // Streamed (REQ-18.2.1): the specification imposes no file-size limit.
+    // Streamed: the specification imposes no file-size limit.
     let mut f = std::fs::File::open(path)?;
     let mut h = Sha256::new();
     std::io::copy(&mut f, &mut h)?;
@@ -27,7 +27,7 @@ fn sha256_file(path: &Path) -> Result<String, RcmError> {
 /// plus the numbered slots `*.part.<n>` / `*.part.<n>.state`, n = digits)
 /// are only excluded when the file has NO metadata sidecar: in-flight
 /// artifacts (atomic-write temps, chunked transfers) never have one, while
-/// COMMITTED collected evidence always does (REQ-8.1.2) - a collected file
+/// COMMITTED collected evidence always does - a collected file
 /// legitimately named "notes.tmp" must stay covered or its tampering would
 /// be invisible. `*.sig` stays unconditionally excluded (spec-registered).
 fn is_excluded(root: &Path, rel: &str) -> bool {
@@ -88,7 +88,7 @@ fn walk(root: &Path, dir: &Path, rel: &str, out: &mut Vec<String>) -> Result<(),
 }
 
 /// Next manifest path: generation 0 is manifest.RCM.xml; once it exists,
-/// manifest.RCM.<n>.xml with n from 1 (REQ-17.2.6). pub(crate) so the
+/// manifest.RCM.<n>.xml with n from 1 . pub(crate) so the
 /// PackageManager can record the seal in the Section-13 log BEFORE the
 /// manifest hashes the log file (the log entry must be part of the
 /// generation it announces).
@@ -301,7 +301,7 @@ mod tests {
         assert!(body.contains("<manifest version=\"1\">"));
         assert!(body.contains("<path>downloads/C/plAns.txt</path>"));
         assert!(body.contains("<path>fingerprint.RCM.xml</path>"));
-        // REQ-17.2.5 exclusions.
+        // exclusions.
         for excluded in ["custody.RCM.xml", ".sig", ".tmp", ".part"] {
             assert!(!body.contains(excluded), "excluded: {}", excluded);
         }

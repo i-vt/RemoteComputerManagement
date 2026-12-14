@@ -13,18 +13,18 @@
 // DllMain / a hashed export, so it works for EXE payloads.
 //
 // Entry-point calling convention chosen:
-//   entry(rcx = mapped image base, rdx = 1, r8 = NULL)
+// entry(rcx = mapped image base, rdx = 1, r8 = NULL)
 // which matches both the MinGW CRT EXE entry `void mainCRTStartup(void)`
 // (arguments ignored) and a `DllMain(HMODULE, DLL_PROCESS_ATTACH, NULL)`.
 //
 // Invocation contract (Win64 fastcall), identical to the sRDI bootstrap in
 // src/shellcode.rs:
-//   rcx = pointer to the raw PE image (immediately after this stub)
-//   edx = unused (bootstrap parity with the DLL stub)
-//   r8 = pointer to user data blob
-//   r9d = length of user data blob
-//   [rsp+0x20]     = flags (bit0: wipe PE headers after load)
-//   [rsp+0x28]     = base address of the shellcode itself
+// rcx = pointer to the raw PE image (immediately after this stub)
+// edx = unused (bootstrap parity with the DLL stub)
+// r8 = pointer to user data blob
+// r9d = length of user data blob
+// [rsp+0x20] = flags (bit0: wipe PE headers after load)
+// [rsp+0x28] = base address of the shellcode itself
 //
 // The stub is 1136 bytes, position independent (no data references: kernel32
 // is located by PEB walk and all APIs by ROR13 name hash), with `entry` at

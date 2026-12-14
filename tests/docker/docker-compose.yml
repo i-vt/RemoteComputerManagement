@@ -38,6 +38,12 @@ services:
     hostname: c2-server
     volumes:
       - shared:/shared          # agent binaries + credentials exchange
+      # Persist the runtime cargo target dir: the server compiles
+      # builder-requested stager builds into /opt/rcm/target at runtime.
+      # A named volume survives the pivot-phase re-up, killing the cold
+      # rebuild of test_16's dependencies in the second leg (~50 min).
+      # First creation is seeded from the image's pre-warmed /opt/rcm/target.
+      - rcm-cargo-target:/opt/rcm/target
     environment:
       - RCM_TEST_MODE=1
     healthcheck:
@@ -142,9 +148,17 @@ services:
     environment:
       - C2_URL=http://c2-server:8080
       - WEBHOOK_URL=http://webhook-sink:9999/hook
-      - TEST_SUITE=${TEST_SUITE:-full}
+      # Pure passthrough: the harness (run_tests.sh) owns the default
+      # (full). A value set on the host (e.g. TEST_SUITE=pivot for the
+      # pivot phase) reaches the runner image unchanged.
+      - TEST_SUITE=${TEST_SUITE:-}
       - STAGE_STRICT=${STAGE_STRICT:-0}
       - GUARD_STRICT=${GUARD_STRICT:-0}
+      # Builder-queue budgets honoured by the test scripts (10/15/16/17/18/19).
+      # Pass-through only: when unset, each script keeps its own default.
+      # The run_tests.sh harness exports scaled values for slow serial builders.
+      - BUILD_TIMEOUT=${BUILD_TIMEOUT:-}
+      - DRAIN_TIMEOUT=${DRAIN_TIMEOUT:-}
     entrypoint: /bin/sh
     command:
       - -c
@@ -172,6 +186,8 @@ services:
 volumes:
   shared:
   webhooks:
+  # Runtime cargo target cache for c2-server (see the c2-server mount).
+  rcm-cargo-target:
 
 networks:
   c2net:

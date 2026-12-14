@@ -9,6 +9,11 @@
 #   TEST_SUITE=full    → SMOKE_TESTS + AGENT_TESTS (default; pivot-chain
 #                        tests are excluded, they need the pivot overlay)
 #   TEST_SUITE=pivot   → all tests including pivot chains
+#   TEST_SUITE=pivot-smoke → SMOKE_TESTS + PIVOT_TESTS only. Fast leg-2
+#                        check: proves the suite works with the pivot
+#                        overlay up and exercises the chains. Agent-tier
+#                        tests (incl. test_15..18 builder-queue tests) are
+#                        excluded, so pivot-smoke never enqueues a build.
 #
 # Every test_*.sh script must be classified in one of the three lists
 # below. Unclassified scripts run in the agent tier with a warning so a
@@ -68,6 +73,10 @@ should_run() {
             ;;
         full)
             [ "$tier" != "pivot" ]
+            ;;
+        pivot-smoke)
+            # Smoke re-check plus the pivot chains; agent tier stays out.
+            [ "$tier" = "smoke" ] || [ "$tier" = "pivot" ]
             ;;
         *)
             # pivot and any future suite run everything

@@ -1,8 +1,8 @@
 // tests/test_w1_security.rs
 //
 // Coverage for the wave-1 server/API hardening batch:
-//   - streaming_zip: symlinks inside a zipped tree are never followed
-//   - RBAC role helpers: hierarchy matrix via the public API
+// - streaming_zip: symlinks inside a zipped tree are never followed
+// - RBAC role helpers: hierarchy matrix via the public API
 //
 // Handler-level role gates (viewer -> 403 on loot/IOC/RCM/proxy mutations)
 // are exercised end-to-end by tests/docker/scripts/test_02_rbac.sh; the
@@ -46,7 +46,7 @@ fn zip_walk_never_follows_symlinks() {
     let mut zip = ZipArchive::new(Cursor::new(buf)).expect("valid zip");
     let mut names = Vec::new();
     for i in 0..zip.len() {
-        names.push(zip.by_index(i).unwrap().name().to_string());
+        names.push(zip.by_index(i).unwrap().name().map(|n| n.to_string()).unwrap_or_default());
     }
     assert!(names.iter().any(|n| n.ends_with("loot/ok.txt")), "names: {:?}", names);
     assert!(!names.iter().any(|n| n.contains("linked")), "symlinks must be skipped: {:?}", names);

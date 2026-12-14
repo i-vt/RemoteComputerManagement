@@ -88,7 +88,7 @@ services:
         if [ ! -f /shared/admin_creds.json ]; then
           echo "FATAL: admin_creds.json never appeared"; exit 1
         fi
-        echo "=== Waiting for agents (25s — extra time for Windows cold start) ==="
+        echo "=== Waiting for agents (25s - extra time for Windows cold start) ==="
         sleep 25
         echo "=== Running integration tests ==="
         bash /tests/run_tests.sh

@@ -1,32 +1,32 @@
-// py_bridge_showcase.rhai — agent-side extension
+// py_bridge_showcase.rhai - agent-side extension
 //
 // A guided tour of the entire Python bridge (all 35 bindings in
 // src/agent/scripting/python.rs). Each section is independent: a failure in
 // one is reported inline and does not abort the rest.
 //
 // Args:
-//   args[0] = venv path      ("auto"/"-" or omitted = OS-aware default:
-//                             %TEMP%\.rcm_showcase_venv on Windows,
-//                             /tmp/.rcm_showcase_venv elsewhere)
-//   args[1] = sections       ("all" = 1-8, or a comma list, e.g. "1,3,4,7")
-//   args[2] = "install"      bootstrap the interpreter UP FRONT if none is on
-//                            PATH, then also demo bootstrap in section 10
-//   args[3] = "offensive"    also run section 9 (offensive packages)
+// args[0] = venv path ("auto"/"-" or omitted = OS-aware default:
+// %TEMP%\.rcm_showcase_venv on Windows,
+// /tmp/.rcm_showcase_venv elsewhere)
+// args[1] = sections ("all" = 1-8, or a comma list, e.g. "1,3,4,7")
+// args[2] = "install" bootstrap the interpreter UP FRONT if none is on
+// PATH, then also demo bootstrap in section 10
+// args[3] = "offensive" also run section 9 (offensive packages)
 // Sections 9 and 10 are heavy/networked, so they are gated behind their
 // flags even under "all". Section 99 deletes the demo venv (not in "all").
 //
 // Examples:
-//   ext:load <b64>                                   # sections 1-8
-//   ext:load <b64> auto all install                  # + bootstrap (no python? fine)
-//   ext:load <b64> /var/tmp/sv all offensive         # + offensive minimal tier
-//   ext:load <b64> auto 99                           # cleanup
+// ext:load <b64> # sections 1-8
+// ext:load <b64> auto all install # + bootstrap (no python? fine)
+// ext:load <b64> /var/tmp/sv all offensive # + offensive minimal tier
+// ext:load <b64> auto 99 # cleanup
 //
 // Run it through the py_showcase_orchestrator module to see how a
 // server-side module delegates all Python work to the agent.
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
-// The bridge never throws — it reports problems as strings. One check
+// The bridge never throws - it reports problems as strings. One check
 // covers every call in this file.
 fn ok(r) { !r.starts_with("Error") && !r.starts_with("PythonError") }
 
@@ -73,7 +73,7 @@ fn sec_exec_system(interp_ok) {
     out += "  json_get answer  -> " + internal_json_get(r2, "answer") + "\n";
     out += "  json_get items.2 -> " + internal_json_get(r2, "items.2") + "\n";
 
-    // Errors come back as data, not crashes — same check as `ok()` uses.
+    // Errors come back as data, not crashes - same check as `ok()` uses.
     let r3 = internal_python_exec("this is not valid python");
     out += "bad code           -> " + clip(r3) + "   (note: no 'Error' prefix — " +
            "exec returns combined stderr; design your checks accordingly)\n";
@@ -123,7 +123,7 @@ fn sec_pip(venv) {
     // pip_freeze in requirements format; grep it for our package.
     out += "pip_freeze grep    -> " + clip(internal_grep(internal_pip_freeze(venv), "six")) + "\n";
 
-    // Requirements CONTENT (not a path) — real requirements syntax works,
+    // Requirements CONTENT (not a path) - real requirements syntax works,
     // including --index-url / --extra-index-url / -f lines for mirrors.
     out += "pip_req_install    -> " +
            clip(internal_pip_install_requirements(venv, "colorama==0.4.6\n")) + "\n";
@@ -148,7 +148,7 @@ fn sec_run_in_venv(venv) {
     out += "  json_get ver     -> " + internal_json_get(j, "ver") + "\n";
 
     // Timeout variant: the child is killed at the deadline and whatever it
-    // managed to print is returned — here 'start' survives, the rest doesn't.
+    // managed to print is returned - here 'start' survives, the rest doesn't.
     let t = internal_python_in_venv_timeout(venv,
         "import time; print('start', flush=True); time.sleep(30)", 2);
     out += "in_venv_timeout(2) -> '" + t + "'  (killed mid-run; partial stdout kept)\n";
@@ -156,7 +156,7 @@ fn sec_run_in_venv(venv) {
 }
 
 // ── Section 6: structured JSON I/O ────────────────────────────────────────────
-// internal_python_call — Rhai passes JSON in as `rcm_input`, Python prints
+// internal_python_call - Rhai passes JSON in as `rcm_input`, Python prints
 // JSON back. The cleanest way to move data both directions.
 
 fn sec_json_io(venv) {
@@ -238,7 +238,7 @@ fn sec_offensive(venv) {
 // ── Section 10: interpreter bootstrap (gated) ─────────────────────────────────
 // internal_python_ensure / internal_python_ensure_venv / internal_python_bootstrap
 // Force-variants internal_python_install_portable(dir) and
-// internal_python_install_system() skip the cheap paths and always act —
+// internal_python_install_system() skip the cheap paths and always act -
 // commented out here because they download/install unconditionally.
 
 fn sec_bootstrap(install_dir, venv) {
@@ -252,7 +252,7 @@ fn sec_bootstrap(install_dir, venv) {
     out += "ensure_venv        -> " + internal_python_ensure_venv(interp) + "\n";
 
     // One-shot: interpreter + venv + pip upgrade (+ packages if the JSON
-    // array is non-empty — "" skips). Returns the venv's python path.
+    // array is non-empty - "" skips). Returns the venv's python path.
     let boot = venv + "_boot";
     let bp = internal_python_bootstrap(install_dir, boot, "");
     out += "bootstrap          -> " + clip(bp) + "\n";
@@ -273,7 +273,7 @@ fn sec_cleanup(venv) {
 print_python_log("py_bridge_showcase: start");
 
 // OS-aware scratch location: %TEMP% on Windows, /tmp elsewhere. Forward
-// slashes are used even on Windows — both Rust's Path and CPython accept
+// slashes are used even on Windows - both Rust's Path and CPython accept
 // mixed separators, and it keeps this string escape-free.
 let base = internal_env("TEMP");
 if base == "Not Found" { base = "/tmp"; }

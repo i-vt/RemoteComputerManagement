@@ -91,6 +91,18 @@ pub struct KeyCapture {
     pub events: Vec<KeyEvent>,
 }
 
+/// Section: stealer collection artifact ("stealer log"). One entry per
+/// credential material found; `fields` carries the source-specific
+/// key/value material (passwords, tokens, profile settings, ...).
+pub struct StealerEntry {
+    pub time: String, // canonical ts
+    pub source: String,
+    pub user: Option<String>,
+    pub target: Option<String>,
+    pub host: Option<String>,
+    pub fields: Vec<(String, String)>,
+}
+
 pub struct PackageManager {
     root: PathBuf, // absolute: downloads/<RootFolder>
     // Retained per the module contract (ownership identity, .rcmtarget);
@@ -163,21 +175,77 @@ fn bool_or_none(v: Option<bool>) -> &'static str {
     }
 }
 
-/// Compute (md5, sha256) of a file, streamed (REQ-18.2.1).
-fn hash_file(path: &Path) -> Result<(String, String), RcmError> {
+/// Stream a file once and compute every requested hash, in the requested
+/// order . Supported algorithms: md5, sha1, sha256 (the crates
+/// the project already links); anything else is a config error.
+fn hash_file_algorithms(path: &Path, algos: &[String]) -> Result<Vec<(String, String)>, RcmError> {
+    enum H {
+        Md5(Md5),
+        Sha1(sha1::Sha1),
+        Sha256(Sha256),
+    }
+    let mut states: Vec<(String, H)> = Vec::new();
+    for a in algos {
+        let name = a.trim().to_ascii_lowercase();
+        let h = match name.as_str() {
+            "md5" => H::Md5(Md5::new()),
+            "sha1" => H::Sha1(sha1::Sha1::new()),
+            "sha256" => H::Sha256(Sha256::new()),
+            _ => {
+                return Err(RcmError(format!(
+                    "unsupported file hash algorithm '{}' (supported: md5, sha1, sha256)",
+                    a
+                )))
+            }
+        };
+        states.push((name, h));
+    }
     let mut f = std::fs::File::open(path)?;
-    let mut md5 = Md5::new();
-    let mut sha = Sha256::new();
     let mut buf = [0u8; 64 * 1024];
     loop {
         let n = f.read(&mut buf)?;
         if n == 0 {
             break;
         }
-        md5.update(&buf[..n]);
-        sha.update(&buf[..n]);
+        for (_, h) in states.iter_mut() {
+            match h {
+                H::Md5(x) => x.update(&buf[..n]),
+                H::Sha1(x) => x.update(&buf[..n]),
+                H::Sha256(x) => x.update(&buf[..n]),
+            }
+        }
     }
-    Ok((hex::encode(md5.finalize()), hex::encode(sha.finalize())))
+    Ok(states
+        .into_iter()
+        .map(|(name, h)| {
+            let hexval = match h {
+                H::Md5(x) => hex::encode(x.finalize()),
+                H::Sha1(x) => hex::encode(x.finalize()),
+                H::Sha256(x) => hex::encode(x.finalize()),
+            };
+            (name, hexval)
+        })
+        .collect())
+}
+
+/// Hashes for one collected file: (md5, sha256, extras). md5 and sha256
+/// are ALWAYS computed - the v1 sidecar fixes them as Table 2 fields and
+/// chunk finalization verifies the announced whole-file sha256. Extra
+/// algorithms come from config crypto.file_hash_algorithms, appended in
+/// the configured order (duplicates of md5/sha256 skipped).
+fn collected_file_hashes(path: &Path) -> Result<(String, String, Vec<(String, String)>), RcmError> {
+    let mut algos: Vec<String> = vec!["md5".to_string(), "sha256".to_string()];
+    for a in &config().crypto.file_hash_algorithms {
+        let n = a.trim().to_ascii_lowercase();
+        if !algos.iter().any(|x| *x == n) {
+            algos.push(n);
+        }
+    }
+    let hashes = hash_file_algorithms(path, &algos)?;
+    let md5 = hashes[0].1.clone();
+    let sha256 = hashes[1].1.clone();
+    let extras: Vec<(String, String)> = hashes.into_iter().skip(2).collect();
+    Ok((md5, sha256, extras))
 }
 
 /// Parse a chunk-transfer state file: EXACTLY three comma-separated u64
@@ -234,7 +302,7 @@ pub(crate) fn is_chunk_slot_name(name: &str) -> bool {
 /// stands on its own mtime. Fresh artifacts may belong to a LIVE transfer
 /// owned by another manager (second process, CLI tool, direct API use)
 /// and are NEVER touched. Files carrying a metadata sidecar are COMMITTED
-/// collected evidence (REQ-8.1.2) and are never reaped. Each reap is
+/// collected evidence and are never reaped. Each reap is
 /// WARN-logged (component "agent"). Best-effort: failures are skipped.
 fn reap_slot_artifacts_at_open(root: &Path, ttl: std::time::Duration) {
     let age_exceeds = |path: &Path| -> bool {
@@ -248,7 +316,7 @@ fn reap_slot_artifacts_at_open(root: &Path, ttl: std::time::Duration) {
         if std::fs::remove_file(path).is_ok() {
             let _ = logs::log(
                 root,
-                "rcm-server",
+                &super::tool_stamp(),
                 "agent",
                 "WARN",
                 &format!(
@@ -344,6 +412,41 @@ fn reap_slot_artifacts_at_open(root: &Path, ttl: std::time::Duration) {
 /// characters into the state file, or carry leading/trailing whitespace
 /// (parse_chunk_state trims the state line, so a padded id would never
 /// match again and the slot would wedge).
+/// Strict validation for the tool-output store: `root` must live under
+/// output/ and both root and rel components must be plain names (no
+/// traversal, no drive/UNC syntax, no framing-breaking characters). Any
+/// deviation is rejected BEFORE anything touches disk.
+fn validate_output_rel(root: &str, rel: &str) -> Result<Vec<String>, RcmError> {
+    let comp_ok = |c: &str| -> bool {
+        !c.is_empty()
+            && c != "."
+            && c != ".."
+            && c.len() <= 128
+            && c.chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.' | ' '))
+    };
+    let root_comps: Vec<&str> = root.split('/').collect();
+    if root.is_empty()
+        || root_comps.len() > 4
+        || !root.starts_with("output/")
+        || !root_comps.iter().all(|c| comp_ok(c))
+    {
+        return Err(RcmError(format!(
+            "invalid output root {:?} (must be output/<tool>[/<sub>])",
+            root
+        )));
+    }
+    let rel_comps: Vec<&str> = rel.split('/').collect();
+    if rel_comps.is_empty() || rel_comps.len() > 12 || !rel_comps.iter().all(|c| comp_ok(c)) {
+        return Err(RcmError(format!("invalid output rel {:?}", rel)));
+    }
+    Ok(root_comps
+        .into_iter()
+        .chain(rel_comps)
+        .map(str::to_string)
+        .collect())
+}
+
 fn validate_transfer_id(tid: &str) -> Result<(), RcmError> {
     if tid.contains(',') || tid.chars().any(char::is_control) || tid != tid.trim() {
         return Err(RcmError(format!("invalid transfer id: {:?}", tid)));
@@ -491,7 +594,7 @@ impl PackageManager {
 
     /// REQ-3.1: open or create the package under `base` (e.g.
     /// Path::new("downloads")). Root folder = sanitize_root_name(hostname);
-    /// empty -> sanitize_component(instance_id). Collision (REQ-3.1.7): an
+    /// empty -> sanitize_component(instance_id). Collision: an
     /// existing folder whose .rcmtarget marker names a DIFFERENT instance_id
     /// -> try "<name>.1", "<name>.2", ... and log the collision.
     pub fn create_or_open(
@@ -812,7 +915,7 @@ impl PackageManager {
     /// (uses logs::log directly to avoid re-locking).
     fn log_reserved_substitutions(&self, original: &str, comps: &[String]) {
         // Raw components of the source path (both separator forms). A genuine
-        // REQ-8.1.8 substitution stores reserved name X as _X; a target file
+        // substitution stores reserved name X as _X; a target file
         // legitimately named _X must NOT be logged as a substitution, so the
         // unprefixed form must actually appear in the source path.
         let raw: std::collections::HashSet<&str> = original
@@ -824,7 +927,7 @@ impl PackageManager {
                 if paths::is_reserved_device_name(stripped) && raw.contains(stripped) {
                     let _ = logs::log(
                         &self.root,
-                        "rcm-server",
+                        &super::tool_stamp(),
                         "agent",
                         "WARN",
                         &format!(
@@ -846,8 +949,22 @@ impl PackageManager {
         stored_rel: &str,
         abs: &Path,
         meta: &CollectedMeta,
+        expected_sha256: Option<&str>,
     ) -> Result<(), RcmError> {
-        let (md5, sha256) = hash_file(abs)?;
+        let (md5, sha256, extra_hashes) = collected_file_hashes(abs)?;
+        // Chunked transfers announce the sender's whole-file SHA-256 in the
+        // final chunk frame; the assembled file must match or the transfer
+        // is treated as corrupt and is NOT kept (the caller deletes the
+        // data file when the sidecar step fails).
+        if let Some(expected) = expected_sha256 {
+            if !expected.trim().eq_ignore_ascii_case(&sha256) {
+                return Err(RcmError(format!(
+                    "whole-file sha256 mismatch: sender announced {}, assembled file is {}",
+                    expected.trim(),
+                    sha256
+                )));
+            }
+        }
         let (name, dirname) = paths::split_name_dirname(original_path);
         let fm = sidecar::FileMeta {
             name,
@@ -855,6 +972,7 @@ impl PackageManager {
             size: abs.metadata()?.len(),
             md5,
             sha256,
+            extra_hashes,
             modified: meta.modified.clone(),
             accessed: meta.accessed.clone(),
             created: meta.created.clone(),
@@ -883,13 +1001,13 @@ impl PackageManager {
         let parent: Vec<&str> = comps[..comps.len() - 1].iter().map(String::as_str).collect();
         let dir = paths::ensure_dir(&downloads, &parent)?;
 
-        // REQ-3.4.3/3.4.5: allocate the final name first (O_EXCL), then
+        // /3.4.5: allocate the final name first (O_EXCL), then
         // atomically replace the empty placeholder via .tmp+rename so a
         // consumer never observes a partially written final file.
         let (final_path, placeholder) = counters::download_file(&dir, &comps[comps.len() - 1])?;
         drop(placeholder);
         if let Err(e) = xml::atomic_write(&final_path, bytes) {
-            // REQ-16.2: a failed collection leaves no misleading artifacts.
+            // a failed collection leaves no misleading artifacts.
             let _ = std::fs::remove_file(&final_path);
             return Err(e);
         }
@@ -904,9 +1022,9 @@ impl PackageManager {
             format!("{}/{}", parent.join("/"), final_name)
         };
         if let Err(e) =
-            self.write_collected_sidecar(original_path, &stored_rel, &final_path, meta)
+            self.write_collected_sidecar(original_path, &stored_rel, &final_path, meta, None)
         {
-            // REQ-16.2: never leave a data file without its sidecar (e.g.
+            // never leave a data file without its sidecar (e.g.
             // when the sidecar name exceeds NAME_MAX but the data name
             // does not). Best-effort cleanup before returning the error.
             let _ = std::fs::remove_file(&final_path);
@@ -930,19 +1048,19 @@ impl PackageManager {
     /// when finalized.
     ///
     /// Chunk-0 slot scan:
-    ///   1. parseable state with OUR transfer id: same total -> legitimate
-    ///      retry (truncate + restart); different total -> error (same id,
-    ///      different transfer shape).
-    ///   2. parseable state with a DIFFERENT transfer id: another live
-    ///      transfer owns the slot - try the next one. EXCEPTION: a state
-    ///      file older than the staleness TTL marks an ABANDONED transfer -
-    ///      reap part+state (WARN-logged) and treat the slot as free.
-    ///   3. .part (or orphan state) exists but NO parseable state: committed
-    ///      evidence (e.g. a collected file legitimately named "X.part") -
-    ///      NEVER deleted or overwritten; try the next slot.
-    ///   4. neither exists: claim the slot (create .part O_EXCL, write
-    ///      state).
-    ///   5. all chunk slots busy -> error.
+    /// 1. parseable state with OUR transfer id: same total -> legitimate
+    /// retry (truncate + restart); different total -> error (same id,
+    /// different transfer shape).
+    /// 2. parseable state with a DIFFERENT transfer id: another live
+    /// transfer owns the slot - try the next one. EXCEPTION: a state
+    /// file older than the staleness TTL marks an ABANDONED transfer -
+    /// reap part+state (WARN-logged) and treat the slot as free.
+    /// 3. .part (or orphan state) exists but NO parseable state: committed
+    /// evidence (e.g. a collected file legitimately named "X.part") -
+    /// NEVER deleted or overwritten; try the next slot.
+    /// 4. neither exists: claim the slot (create .part O_EXCL, write
+    /// state).
+    /// 5. all chunk slots busy -> error.
     pub fn store_collected_chunk(
         &self,
         original_path: &str,
@@ -951,6 +1069,7 @@ impl PackageManager {
         bytes: &[u8],
         transfer_id: &str,
         meta: &CollectedMeta,
+        expected_sha256: Option<&str>,
     ) -> Result<bool, RcmError> {
         let _g = lock_recover(&self.write_lock);
         if total_chunks == 0 || chunk_idx >= total_chunks {
@@ -964,16 +1083,112 @@ impl PackageManager {
         let downloads = paths::ensure_dir(&self.root, &["downloads"])?;
         let parent: Vec<&str> = comps[..comps.len() - 1].iter().map(String::as_str).collect();
         let dir = paths::ensure_dir(&downloads, &parent)?;
+        let (done, fin) = self.chunk_guts(
+            &dir,
+            &comps,
+            original_path,
+            chunk_idx,
+            total_chunks,
+            bytes,
+            transfer_id,
+            expected_sha256,
+        )?;
+        if !done {
+            return Ok(false);
+        }
+        let final_path = fin.ok_or_else(|| RcmError("chunk finalize missing path".into()))?;
+        let final_name = final_path
+            .file_name()
+            .map(|s| s.to_string_lossy().into_owned())
+            .ok_or_else(|| RcmError("bad stored filename".into()))?;
+        let stored_rel = if parent.is_empty() {
+            final_name
+        } else {
+            format!("{}/{}", parent.join("/"), final_name)
+        };
+        if let Err(e) =
+            self.write_collected_sidecar(original_path, &stored_rel, &final_path, meta, expected_sha256)
+        {
+            // never leave a data file without its sidecar.
+            let _ = std::fs::remove_file(&final_path);
+            return Err(e);
+        }
+        return Ok(true);
+    }
 
-        let intended = dir.join(&comps[comps.len() - 1]);
+    /// Chunked tool-OUTPUT artifact store: writes agent-produced files
+    /// under output/<tool>/... in the RCM package tree (what the panel
+    /// loot browser renders) instead of downloads/. The stealer/keylog
+    /// XML metadata documents sit beside these artifacts. Same
+    /// crash-safe slot machinery as store_collected_chunk; root/rel are
+    /// validated (output/-rooted, no traversal, framing-safe characters)
+    /// before anything touches disk.
+    pub fn store_output_chunk(
+        &self,
+        root: &str,
+        rel: &str,
+        chunk_idx: u64,
+        total_chunks: u64,
+        bytes: &[u8],
+        transfer_id: &str,
+        expected_sha256: Option<&str>,
+    ) -> Result<bool, RcmError> {
+        let _g = lock_recover(&self.write_lock);
+        if total_chunks == 0 || chunk_idx >= total_chunks {
+            return Err(RcmError(format!(
+                "invalid chunk indices {}/{}",
+                chunk_idx, total_chunks
+            )));
+        }
+        validate_transfer_id(transfer_id)?;
+        let comps = validate_output_rel(root, rel)?;
+        let parent: Vec<&str> = comps[..comps.len() - 1].iter().map(String::as_str).collect();
+        let dir = paths::ensure_dir(&self.root, &parent)?;
+        let display = format!("{}/{}", root, rel);
+        let (done, _fin) = self.chunk_guts(
+            &dir,
+            &comps,
+            &display,
+            chunk_idx,
+            total_chunks,
+            bytes,
+            transfer_id,
+            expected_sha256,
+        )?;
+        Ok(done)
+    }
+
+    /// Shared crash-safe chunked-transfer slot machinery for the
+    /// downloads and output stores. `dir` is the resolved parent dir,
+    /// `leaf` the final file name, `display` names the transfer in
+    /// errors. Ok(false) mid-transfer; on the final chunk allocates the
+    /// REQ-3.4.3 counter name, renames the .part over it, verifies the
+    /// sender's whole-file sha256 when announced, removes the state file
+    /// and returns Ok(true) with the final path.
+    fn chunk_guts(
+        &self,
+        dir: &Path,
+        comps: &[String],
+        display: &str,
+        chunk_idx: u64,
+        total_chunks: u64,
+        bytes: &[u8],
+        transfer_id: &str,
+        expected_sha256: Option<&str>,
+    ) -> Result<(bool, Option<PathBuf>), RcmError> {
+        let leaf = comps
+            .last()
+            .map(String::as_str)
+            .ok_or_else(|| RcmError("empty chunk components".into()))?;
+        let intended = dir.join(leaf);
 
         use std::io::Write;
         let new_len: u64;
         let part: PathBuf;
         let state: PathBuf;
         if chunk_idx == 0 {
-            // REQ-8.1.8 substitutions logged once per transfer.
-            self.log_reserved_substitutions(original_path, &comps);
+            // substitutions logged once per transfer.
+            self.log_reserved_substitutions(display, comps);
             // Pass 1 prefers our own in-flight slot (a retry must reuse it
             // even when an earlier slot has since freed up); pass 2 claims
             // the first provably unused slot.
@@ -1019,7 +1234,7 @@ impl PackageManager {
                         let _ = std::fs::remove_file(&ss);
                         let _ = logs::log(
                             &self.root,
-                            "rcm-server",
+                            &super::tool_stamp(),
                             "agent",
                             "WARN",
                             &format!(
@@ -1086,7 +1301,7 @@ impl PackageManager {
                 (None, None) => {
                     return Err(RcmError(format!(
                         "too many concurrent transfers of {}",
-                        original_path
+                        display
                     )));
                 }
             }
@@ -1109,7 +1324,7 @@ impl PackageManager {
             let (sp, ss, next, total, expected_len) = found.ok_or_else(|| {
                 RcmError(format!(
                     "no in-flight transfer with this id ({:?}) for {}",
-                    transfer_id, original_path
+                    transfer_id, display
                 ))
             })?;
             // Strict in-order enforcement; on mismatch the .part is kept.
@@ -1162,21 +1377,20 @@ impl PackageManager {
         )?;
 
         if chunk_idx + 1 < total_chunks {
-            return Ok(false);
+            return Ok((false, None));
         }
 
         // Final chunk: allocate the REQ-3.4.3 counter name with O_EXCL,
         // then rename .part over the empty placeholder (atomic on POSIX;
         // the placeholder is ours, so no foreign content is destroyed).
-        let (final_path, placeholder) =
-            counters::download_file(&dir, &comps[comps.len() - 1])?;
+        let (final_path, placeholder) = counters::download_file(&dir, leaf)?;
         drop(placeholder);
         std::fs::rename(&part, &final_path)?;
         if let Err(e) = std::fs::remove_file(&state) {
             if e.kind() != std::io::ErrorKind::NotFound {
                 let _ = logs::log(
                     &self.root,
-                    "rcm-server",
+                    &super::tool_stamp(),
                     "agent",
                     "WARN",
                     &format!(
@@ -1188,23 +1402,21 @@ impl PackageManager {
             }
         }
 
-        let final_name = final_path
-            .file_name()
-            .map(|s| s.to_string_lossy().into_owned())
-            .ok_or_else(|| RcmError("bad stored filename".into()))?;
-        let stored_rel = if parent.is_empty() {
-            final_name
-        } else {
-            format!("{}/{}", parent.join("/"), final_name)
-        };
-        if let Err(e) =
-            self.write_collected_sidecar(original_path, &stored_rel, &final_path, meta)
-        {
-            // REQ-16.2: never leave a data file without its sidecar.
-            let _ = std::fs::remove_file(&final_path);
-            return Err(e);
+        // Whole-file integrity when the sender announced a digest (the
+        // downloads store re-verifies in its sidecar step; the output
+        // store has no sidecar, so it happens here for both).
+        if let Some(expected) = expected_sha256 {
+            let (_, sha256, _) = collected_file_hashes(&final_path)?;
+            if !expected.trim().eq_ignore_ascii_case(&sha256) {
+                let _ = std::fs::remove_file(&final_path);
+                return Err(RcmError(format!(
+                    "whole-file sha256 mismatch: sender announced {}, assembled file is {}",
+                    expected.trim(),
+                    sha256
+                )));
+            }
         }
-        Ok(true)
+        Ok((true, Some(final_path)))
     }
 
     /// §11: output/screenshots/screenshot.<YYYYMMDD-HHMMSS>.<toolspecific>.<ext>
@@ -1218,11 +1430,23 @@ impl PackageManager {
         let _g = lock_recover(&self.write_lock);
         let dir = paths::ensure_dir(&self.root, &["output", "screenshots"])?;
         // Empty sanitized components would produce degenerate names like
-        // "screenshot.20260106-092133..png" - fall back to sane defaults.
+        // "screenshot.20260106-092133..png" - fall back to the configured
+        // defaults (rcm.fallback_toolspecific / rcm.screenshot_default_ext,
+        // "shot"/"png" when those themselves sanitize to nothing).
         let tool = paths::sanitize_component(&meta.toolspecific);
-        let tool = if tool.is_empty() { "shot".to_string() } else { tool };
+        let tool = if tool.is_empty() {
+            let fb = paths::sanitize_component(&config().rcm.fallback_toolspecific);
+            if fb.is_empty() { "shot".to_string() } else { fb }
+        } else {
+            tool
+        };
         let ext = paths::sanitize_component(&meta.ext);
-        let ext = if ext.is_empty() { "png".to_string() } else { ext };
+        let ext = if ext.is_empty() {
+            let d = paths::sanitize_component(&config().rcm.screenshot_default_ext);
+            if d.is_empty() { "png".to_string() } else { d }
+        } else {
+            ext
+        };
         let stem = format!(
             "screenshot.{}.{}",
             meta.captured_at.format("%Y%m%d-%H%M%S"),
@@ -1335,7 +1559,7 @@ impl PackageManager {
         }
         el.push_str("  </keylog>\n");
 
-        // Document timestamp = when the captured action ended (REQ-4.2.5).
+        // Document timestamp = when the captured action ended .
         // Uses the VALIDATED endtime (invalid values already fell back).
         let doc_ts = clean
             .last()
@@ -1350,6 +1574,71 @@ impl PackageManager {
             .map(|s| s.to_string_lossy().into_owned())
             .ok_or_else(|| RcmError("bad keylog filename".into()))?;
         Ok(format!("output/keylogger/{}", fname))
+    }
+
+    /// Store a stealer collection as the structured stealer log:
+    /// output/stealer/logs/stealer.RCM.<n>.xml. Same envelope, counter
+    /// and timestamp-validation contract as store_keylog so the panel
+    /// loot browser renders it identically to the keylog capability.
+    pub fn store_stealer_log(&self, entries: &[StealerEntry]) -> Result<String, RcmError> {
+        let _g = lock_recover(&self.write_lock);
+        let dir = paths::ensure_dir(&self.root, &["output", "stealer", "logs"])?;
+        let (path, placeholder, _n) = counters::counted_file(&dir, "stealer.RCM", "xml")?;
+        drop(placeholder);
+
+        // Entry times are validated against the canonical timestamp
+        // format (they become element text inside the document).
+        let now = xml::now_ts();
+        let clean: Vec<String> = entries
+            .iter()
+            .map(|e| {
+                if is_canonical_ts(&e.time) {
+                    e.time.clone()
+                } else {
+                    now.clone()
+                }
+            })
+            .collect();
+
+        let mut el = String::from("  <stealer version=\"1\">\n");
+        for (e, time) in entries.iter().zip(clean.iter()) {
+            el.push_str("    <entry>\n");
+            macro_rules! kv {
+                ($k:expr, $v:expr) => {
+                    el.push_str(&format!(
+                        "        <{}>{}</{}>\n",
+                        $k,
+                        xml::xml_escape(&$v),
+                        $k
+                    ))
+                };
+            }
+            kv!("time", time);
+            kv!("source", e.source);
+            kv!("user", or_none(&e.user));
+            kv!("target", or_none(&e.target));
+            kv!("host", or_none(&e.host));
+            for (k, v) in &e.fields {
+                el.push_str(&format!(
+                    "        <field name=\"{}\">{}</field>\n",
+                    xml::xml_escape(k),
+                    xml::xml_escape(v)
+                ));
+            }
+            el.push_str("      </entry>\n");
+        }
+        el.push_str("  </stealer>\n");
+
+        let doc_ts = clean.last().cloned().unwrap_or_else(xml::now_ts);
+        if let Err(e) = xml::atomic_write(&path, xml::xml_doc(&el, &doc_ts).as_bytes()) {
+            let _ = std::fs::remove_file(&path);
+            return Err(e);
+        }
+        let fname = path
+            .file_name()
+            .map(|s| s.to_string_lossy().into_owned())
+            .ok_or_else(|| RcmError("bad stealer filename".into()))?;
+        Ok(format!("output/stealer/logs/{}", fname))
     }
 
     pub fn update_fingerprint(
@@ -1373,7 +1662,7 @@ impl PackageManager {
 
     pub fn log(&self, component: &str, level: &str, message: &str) -> Result<(), RcmError> {
         let _g = lock_recover(&self.write_lock);
-        logs::log(&self.root, "rcm-server", component, level, message)
+        logs::log(&self.root, &super::tool_stamp(), component, level, message)
     }
 
     /// Section 17.2 + 17.3: write the next manifest generation, then append
@@ -1381,12 +1670,12 @@ impl PackageManager {
     /// manifest per REQ-17.2.5, so the event does not invalidate it).
     pub fn seal(&self) -> Result<PathBuf, RcmError> {
         let _g = lock_recover(&self.write_lock);
-        // REQ-2.4 (SHOULD): record tool deviations as a manifest note.
+        // (SHOULD): record tool deviations as a manifest note.
         let notes = vec![(
             "fingerprint.RCM.xml".to_string(),
             "Tool deviation records per REQ-2.4: see tool CONFORMANCE.md".to_string(),
         )];
-        // REQ-17.5.1: the seal is recorded as a Section-13 log entry. It is
+        // the seal is recorded as a Section-13 log entry. It is
         // written BEFORE manifest generation so the log file is hashed into
         // the very generation it announces (appending it afterwards would
         // invalidate that manifest). The write lock makes the pre-computed
@@ -1407,7 +1696,7 @@ impl PackageManager {
         };
         let _ = logs::log(
             &self.root,
-            "rcm-server",
+            &super::tool_stamp(),
             "package",
             "INFO",
             // Written pre-seal (so it is hashed into this generation); the
@@ -1417,7 +1706,7 @@ impl PackageManager {
         let path = manifest::seal(&self.root, &notes)?;
         custody::append_event(
             &self.root,
-            "rcm-server",
+            &super::tool_stamp(),
             custody::CustodyAction::Package,
             None,
             Some(&format!("Package sealed, manifest generation {}", generation)),
@@ -1464,7 +1753,7 @@ impl PackageManager {
                     // degradation), so it must be visible in the tool log.
                     let _ = logs::log(
                         &self.root,
-                        "rcm-server",
+                        &super::tool_stamp(),
                         "agent",
                         "WARN",
                         &format!(
@@ -1604,7 +1893,7 @@ mod tests {
     fn hostname_fallback_to_instance_id() {
         let dir = tempfile::tempdir().unwrap();
         // Undeterminable hostname (nothing usable remains) -> instance id
-        // (REQ-3.1.3).
+        // .
         let pm = PackageManager::create_or_open(dir.path(), "", "inst-x").unwrap();
         assert_eq!(pm.root_name(), "inst-x");
         let pm2 = PackageManager::create_or_open(dir.path(), "...", "inst-y").unwrap();
@@ -1652,13 +1941,46 @@ mod tests {
     }
 
     #[test]
+    fn hash_file_algorithms_order_and_known_answers() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("a.bin");
+        std::fs::write(&f, b"abc").unwrap();
+        // Configured order is preserved (well-known "abc" digests).
+        let v = hash_file_algorithms(&f, &["sha1".to_string(), "md5".to_string()]).unwrap();
+        assert_eq!(v.len(), 2);
+        assert_eq!(v[0].0, "sha1");
+        assert_eq!(v[0].1, "a9993e364706816aba3e25717850c26c9cd0d89d");
+        assert_eq!(v[1].0, "md5");
+        assert_eq!(v[1].1, "900150983cd24fb0d6963f7d28e17f72");
+        // Unknown algorithms are a hard config error, never silently dropped.
+        assert!(hash_file_algorithms(&f, &["crc32".to_string()]).is_err());
+    }
+
+    #[test]
+    fn collected_file_hashes_default_is_table2_pair_only() {
+        // Default config (crypto.file_hash_algorithms = [md5, sha256]):
+        // exactly the Table 2 pair, no extra hash elements - byte-identical
+        // sidecars to a build without this wiring.
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("a.bin");
+        std::fs::write(&f, b"abc").unwrap();
+        let (md5, sha256, extras) = collected_file_hashes(&f).unwrap();
+        assert_eq!(md5, "900150983cd24fb0d6963f7d28e17f72");
+        assert_eq!(
+            sha256,
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert!(extras.is_empty());
+    }
+
+    #[test]
     fn chunk_flow_part_state_finalize() {
         let dir = tempfile::tempdir().unwrap();
         let pm = PackageManager::create_or_open(dir.path(), "USER-PC", "i").unwrap();
         let meta = CollectedMeta::default();
 
         assert!(!pm
-            .store_collected_chunk("/etc/big.bin", 0, 3, b"AAA", "t-flow", &meta)
+            .store_collected_chunk("/etc/big.bin", 0, 3, b"AAA", "t-flow", &meta, None)
             .unwrap());
         let part = pm.root().join("downloads/etc/big.bin.part");
         let state = pm.root().join("downloads/etc/big.bin.part.state");
@@ -1668,15 +1990,15 @@ mod tests {
 
         // Out-of-order chunk rejected, .part kept.
         assert!(pm
-            .store_collected_chunk("/etc/big.bin", 2, 3, b"CCC", "t-flow", &meta)
+            .store_collected_chunk("/etc/big.bin", 2, 3, b"CCC", "t-flow", &meta, None)
             .is_err());
         assert_eq!(std::fs::read(&part).unwrap(), b"AAA");
 
         assert!(!pm
-            .store_collected_chunk("/etc/big.bin", 1, 3, b"BBB", "t-flow", &meta)
+            .store_collected_chunk("/etc/big.bin", 1, 3, b"BBB", "t-flow", &meta, None)
             .unwrap());
         assert!(pm
-            .store_collected_chunk("/etc/big.bin", 2, 3, b"CCC", "t-flow", &meta)
+            .store_collected_chunk("/etc/big.bin", 2, 3, b"CCC", "t-flow", &meta, None)
             .unwrap());
         assert!(!part.exists());
         assert!(!state.exists());
@@ -1691,7 +2013,7 @@ mod tests {
 
         // Re-collection while a stale final name exists -> counter suffix.
         assert!(pm
-            .store_collected_chunk("/etc/big.bin", 0, 1, b"Z", "t-flow2", &meta)
+            .store_collected_chunk("/etc/big.bin", 0, 1, b"Z", "t-flow2", &meta, None)
             .unwrap());
         assert!(pm.root().join("downloads/etc/big.bin.1").exists());
         assert!(pm
@@ -1829,7 +2151,7 @@ mod tests {
             .unwrap();
         assert_eq!(rel, "downloads/C/data.part");
         assert!(!pm
-            .store_collected_chunk("C:\\data", 0, 2, b"chunk0", "t-ev", &meta)
+            .store_collected_chunk("C:\\data", 0, 2, b"chunk0", "t-ev", &meta, None)
             .unwrap());
         // The transfer took the next slot, leaving the evidence in place.
         assert_eq!(
@@ -1845,7 +2167,7 @@ mod tests {
         assert!(pm.root().join("downloads/C/data.part.1.state").exists());
         // Finalize: the new transfer lands at the plain final name.
         assert!(pm
-            .store_collected_chunk("C:\\data", 1, 2, b"chunk1", "t-ev", &meta)
+            .store_collected_chunk("C:\\data", 1, 2, b"chunk1", "t-ev", &meta, None)
             .unwrap());
         assert_eq!(
             std::fs::read(pm.root().join("downloads/C/data")).unwrap(),
@@ -1864,7 +2186,7 @@ mod tests {
             .unwrap();
         assert_eq!(rel2, "downloads/C/d/log.part");
         assert!(pm
-            .store_collected_chunk("C:\\d\\log", 0, 1, b"x", "t-ev2", &meta)
+            .store_collected_chunk("C:\\d\\log", 0, 1, b"x", "t-ev2", &meta, None)
             .unwrap());
         assert_eq!(
             std::fs::read(pm.root().join("downloads/C/d/log.part")).unwrap(),
@@ -1884,8 +2206,8 @@ mod tests {
 
         // In-flight transfer, then chunk-0 restart with the SAME id but a
         // DIFFERENT total: error, in-flight .part untouched.
-        assert!(!pm.store_collected_chunk("/x/f", 0, 5, b"AA", "t-x", &meta).unwrap());
-        let r = pm.store_collected_chunk("/x/f", 0, 2, b"BB", "t-x", &meta);
+        assert!(!pm.store_collected_chunk("/x/f", 0, 5, b"AA", "t-x", &meta, None).unwrap());
+        let r = pm.store_collected_chunk("/x/f", 0, 2, b"BB", "t-x", &meta, None);
         assert!(r.is_err(), "restart with different total accepted: {:?}", r);
         assert_eq!(std::fs::read(pm.root().join("downloads/x/f.part")).unwrap(), b"AA");
         assert_eq!(
@@ -1894,7 +2216,7 @@ mod tests {
         );
 
         // Same-id same-total restart: truncates and retries cleanly.
-        assert!(!pm.store_collected_chunk("/x/f", 0, 5, b"ZZ", "t-x", &meta).unwrap());
+        assert!(!pm.store_collected_chunk("/x/f", 0, 5, b"ZZ", "t-x", &meta, None).unwrap());
         assert_eq!(std::fs::read(pm.root().join("downloads/x/f.part")).unwrap(), b"ZZ");
         assert_eq!(
             std::fs::read_to_string(pm.root().join("downloads/x/f.part.state")).unwrap(),
@@ -1906,7 +2228,7 @@ mod tests {
         // claims the next slot instead.
         std::fs::write(pm.root().join("downloads/x/f.part.state"), "1,5").unwrap();
         assert!(!pm
-            .store_collected_chunk("/x/f", 0, 5, b"QQ", "t-x2", &meta)
+            .store_collected_chunk("/x/f", 0, 5, b"QQ", "t-x2", &meta, None)
             .unwrap());
         assert_eq!(std::fs::read(pm.root().join("downloads/x/f.part")).unwrap(), b"ZZ");
         assert_eq!(
@@ -1935,14 +2257,14 @@ mod tests {
             std::fs::create_dir_all(&d).unwrap();
             std::fs::write(d.join("f.part"), b"PRE").unwrap();
             std::fs::write(d.join("f.part.state"), garbage).unwrap();
-            let r = pm.store_collected_chunk("/g/f", 1, 2, b"NEW", "t-g", &meta);
+            let r = pm.store_collected_chunk("/g/f", 1, 2, b"NEW", "t-g", &meta, None);
             assert!(r.is_err(), "garbage state {:?} was accepted", garbage);
             assert_eq!(std::fs::read(d.join("f.part")).unwrap(), b"PRE");
         }
 
         // Crash between append and state write: .part is LONGER than the
         // recorded len -> truncate to the recorded len and replay.
-        assert!(!pm.store_collected_chunk("/h/big", 0, 3, b"AAAA", "t-h", &meta).unwrap());
+        assert!(!pm.store_collected_chunk("/h/big", 0, 3, b"AAAA", "t-h", &meta, None).unwrap());
         // Simulate the crashed append of chunk 1 (state still says next=1,len=4).
         {
             use std::io::Write;
@@ -1954,7 +2276,7 @@ mod tests {
         }
         // Replay of chunk 1 (possibly with different bytes): truncation
         // makes it idempotent.
-        assert!(!pm.store_collected_chunk("/h/big", 1, 3, b"CC", "t-h", &meta).unwrap());
+        assert!(!pm.store_collected_chunk("/h/big", 1, 3, b"CC", "t-h", &meta, None).unwrap());
         assert_eq!(
             std::fs::read(pm.root().join("downloads/h/big.part")).unwrap(),
             b"AAAACC"
@@ -1966,7 +2288,7 @@ mod tests {
 
         // .part SHORTER than the recorded len -> corruption, refuse.
         std::fs::write(pm.root().join("downloads/h/big.part"), b"A").unwrap();
-        let r = pm.store_collected_chunk("/h/big", 2, 3, b"DD", "t-h", &meta);
+        let r = pm.store_collected_chunk("/h/big", 2, 3, b"DD", "t-h", &meta, None);
         assert!(r.is_err(), "short .part accepted: {:?}", r);
     }
 
@@ -1974,7 +2296,7 @@ mod tests {
     fn sidecar_failure_leaves_no_orphan_data_file() {
         // 255-byte final component: the data file fits NAME_MAX but the
         // sidecar name (+".RCM.xml" = 263 bytes) does not -> the store must
-        // fail AND remove the already-written data file (REQ-16.2).
+        // fail AND remove the already-written data file .
         let dir = tempfile::tempdir().unwrap();
         let pm = PackageManager::create_or_open(dir.path(), "USER-PC", "i").unwrap();
         let meta = CollectedMeta::default();
@@ -2147,12 +2469,12 @@ mod tests {
         let pm = PackageManager::create_or_open(dir.path(), "USER-PC", "i").unwrap();
         let meta = CollectedMeta::default();
         for bad in [" x", "x ", " x "] {
-            let r = pm.store_collected_chunk("/w/f", 0, 1, b"z", bad, &meta);
+            let r = pm.store_collected_chunk("/w/f", 0, 1, b"z", bad, &meta, None);
             assert!(r.is_err(), "padded transfer id {:?} accepted", bad);
         }
         // A clean transfer over the same path still works (no wedge).
         assert!(pm
-            .store_collected_chunk("/w/f", 0, 1, b"z", "t-ok", &meta)
+            .store_collected_chunk("/w/f", 0, 1, b"z", "t-ok", &meta, None)
             .unwrap());
     }
 
@@ -2267,7 +2589,7 @@ mod tests {
         let meta = CollectedMeta::default();
         // m1 starts a FRESH in-flight transfer (chunk 0 of 2).
         assert!(!m1
-            .store_collected_chunk("/x/big.bin", 0, 2, b"CHUNK0", "t-live", &meta)
+            .store_collected_chunk("/x/big.bin", 0, 2, b"CHUNK0", "t-live", &meta, None)
             .unwrap());
         let part = m1.root().join("downloads/x/big.bin.part");
         let state = m1.root().join("downloads/x/big.bin.part.state");
@@ -2281,7 +2603,7 @@ mod tests {
 
         // m1's transfer is still completable: chunk 1 finalizes it.
         assert!(m1
-            .store_collected_chunk("/x/big.bin", 1, 2, b"CHUNK1", "t-live", &meta)
+            .store_collected_chunk("/x/big.bin", 1, 2, b"CHUNK1", "t-live", &meta, None)
             .unwrap());
         assert_eq!(
             std::fs::read(m1.root().join("downloads/x/big.bin")).unwrap(),
@@ -2344,7 +2666,7 @@ mod tests {
             std::fs::write(&ss, format!("1,2,3,other-{}", slot)).unwrap();
         }
         // Fresh foreign slots block: live transfers own every slot.
-        let r = pm.store_collected_chunk("/x/f", 0, 1, b"NEW", "t-new", &meta);
+        let r = pm.store_collected_chunk("/x/f", 0, 1, b"NEW", "t-new", &meta, None);
         assert!(r.is_err(), "fresh foreign slots did not block: {:?}", r);
 
         // Shrink the TTL hermetically (test-only knob) so the states are
@@ -2353,7 +2675,7 @@ mod tests {
         pm.set_stale_slot_ttl(std::time::Duration::from_secs(0));
         std::thread::sleep(std::time::Duration::from_millis(20));
         assert!(pm
-            .store_collected_chunk("/x/f", 0, 1, b"NEW", "t-new", &meta)
+            .store_collected_chunk("/x/f", 0, 1, b"NEW", "t-new", &meta, None)
             .unwrap());
         assert_eq!(
             std::fs::read(pm.root().join("downloads/x/f")).unwrap(),

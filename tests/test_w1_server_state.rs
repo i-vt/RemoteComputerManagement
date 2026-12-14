@@ -81,6 +81,10 @@ fn session(id: u32, transport: SessionTransport, last_seen: i64) -> Session {
         last_seen: Arc::new(std::sync::atomic::AtomicI64::new(last_seen)),
         interfaces: Vec::new(),
         hibernation_mode: false,
+        dep_abi: String::new(),
+        platform: String::new(),
+        capabilities: Vec::new(),
+        cached_deps: Vec::new(),
     }
 }
 
@@ -205,7 +209,9 @@ async fn http_queue_command_logs_joinable_request_id() {
             let mut stmt = conn.prepare(
                 "SELECT request_id, command FROM command_history WHERE session_id = 9 ORDER BY request_id"
             ).unwrap();
-            stmt.query_map([], |row| Ok((row.get::<_, u64>(0)?, row.get::<_, String>(1)?)))
+            // rusqlite 0.42 dropped FromSql for u64 (SQLite integers are i64);
+            // read as i64 and the assert below still compares equal after inference.
+            stmt.query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)))
                 .unwrap()
                 .collect::<Result<Vec<_>, _>>()
                 .unwrap()

@@ -3,8 +3,8 @@
 // Binds a port on the C2 server and relays connections through the agent
 // to a target host:port reachable from the agent's network.
 // API: GET /api/rportfwds,
-//      POST /api/hosts/:id/rportfwd  {bind_port, target_host, target_port}
-//      DELETE /api/hosts/:id/rportfwd {bind_port}
+// POST /api/hosts/:id/rportfwd {bind_port, target_host, target_port}
+// DELETE /api/hosts/:id/rportfwd {bind_port}
 window.Rportfwd = {
     forwards: [],
 

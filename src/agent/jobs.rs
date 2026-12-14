@@ -304,6 +304,14 @@ impl JobOutputSink {
     /// channel is full or closed.
     pub async fn send_chunk(&self, line: &str) {
         self.chunk_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        // oversized job chunks wedge the panel session
+        // pipeline (history insert + relay). Truncate hard; tooling that
+        // needs bulk data must move it via files, not stdout.
+        let capped;
+        let line = if line.len() > 131072 {
+            capped = format!("{}...[truncated {} bytes]", &line[..131072], line.len() - 131072);
+            &capped
+        } else { line };
         let resp = CommandResponse {
             request_id: self.req_id,
             output: format!("{}:{}|{}", strcrypt::aes_str!("JOB_STREAM"), self.job_id, line),

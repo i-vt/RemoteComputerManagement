@@ -1,15 +1,15 @@
 // panel/js/screenshots.js - Screenshot viewer modal (RCM flow)
 //
 // Flow (SPEC §5 / Sec-11):
-//   1. Send ext:load command -> agent starts Rhai job, immediately returns
-//      "Extension launched as Job N" (this is NOT the screenshot data)
-//   2. The server stores each frame as an RCM Sec-11 screenshot in the
-//      session's package: downloads/<RootFolder>/output/screenshots/
-//      screenshot.<YYYYMMDD-HHMMSS>.<toolspecific>.<ext> (+ sidecar)
-//   3. Poll GET /api/hosts/:id/screenshots until a shot with a NEW file
-//      path appears (snapshot taken before the command is sent), then
-//      render every frame of that capture via
-//      GET /api/downloads/<shot.file> (path relative to downloads/).
+// 1. Send ext:load command -> agent starts Rhai job, immediately returns
+// "Extension launched as Job N" (this is NOT the screenshot data)
+// 2. The server stores each frame as an RCM Sec-11 screenshot in the
+// session's package: downloads/<RootFolder>/output/screenshots/
+// screenshot.<YYYYMMDD-HHMMSS>.<toolspecific>.<ext> (+ sidecar)
+// 3. Poll GET /api/hosts/:id/screenshots until a shot with a NEW file
+// path appears (snapshot taken before the command is sent), then
+// render every frame of that capture via
+// GET /api/downloads/<shot.file> (path relative to downloads/).
 //
 // This decouples display from the job req_id, which always resolves to
 // "Extension launched as Job N" and never to the actual screenshot data.

@@ -46,7 +46,7 @@ Additional bin targets: `client_dll` (DLL entry), `client_service` (Windows serv
 ### HTTP(S) Transport
 1. Agent POSTs `ClientHello` to `/register`
 2. Server returns session token
-3. Agent polls via GET with token in `X-Request-ID` header
+3. Agent polls via GET with token in `X-Session-Token` header
 4. Server returns queued commands (or empty 200) with the active malleable profile's `http_get` transform applied, matching the TCP path
 5. Agent POSTs `CommandResponse` back under the profile's `http_post` transform
 6. Repeat on sleep interval

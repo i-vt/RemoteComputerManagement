@@ -52,6 +52,12 @@ fn make_config(host: &str, port: u16, transport: TransportProtocol) -> C2Config 
         guard_hour_end: 0,
         guard_no_system: false,
         auto_pivot_port: None,
+        country: String::new(),
+        enroll_mode: String::new(),
+        dead_drop: None,
+        update_health_timeout_secs: 60,
+    sandbox_policy: None,
+    decoy_message: None,
     }
 }
 
@@ -352,6 +358,9 @@ mod inmem {
 // failure against a nonexistent pid (no root needed: ESRCH), spawn
 // failure for a nonexistent binary, and self-injection with a RET sled.
 
+// Gated on dep-injection: the inject_* dispatchers are
+// compiled out of the skeleton profile entirely.
+#[cfg(feature = "dep-injection")]
 mod injection {
     use rcm::agent::injection;
 
@@ -437,37 +446,45 @@ mod injection {
 mod pki {
     const CA_CRT: &str = "
 -----BEGIN CERTIFICATE-----
-MIIBgTCCASegAwIBAgIUeEevcJJLTDkNA6UCYEsdce/rxzcwCgYIKoZIzj0EAwIw
-FjEUMBIGA1UEAwwLUkNNIFRlc3QgQ0EwHhcNMjYwODI5MTQxMDQ4WhcNMzYwODI2
-MTQxMDQ4WjAWMRQwEgYDVQQDDAtSQ00gVGVzdCBDQTBZMBMGByqGSM49AgEGCCqG
-SM49AwEHA0IABPBBlZdjrSy3+8m8LXwA7i1ao6RkEqSITiZUJgK+gRZXrGI5IPKi
-hWrREEpxVJVzkA93l65O7adsxgJvrBiCjNyjUzBRMB0GA1UdDgQWBBRFdJUoFZZi
-qOJNEieS/rB2NditNTAfBgNVHSMEGDAWgBRFdJUoFZZiqOJNEieS/rB2NditNTAP
-BgNVHRMBAf8EBTADAQH/MAoGCCqGSM49BAMCA0gAMEUCIHYqv9YbAVqaJhdxQXrg
-iTcdCpaT7GpPbDzkI+dy4ALVAiEAptgT4jH1l0Lh15IPwjyc80hk9rdzOOmliyEf
-eSHMFpU=
+MIIBkjCCATegAwIBAgIUcDwyF2f8igeH62XUnr7WQEJBUN8wCgYIKoZIzj0EAwIw
+FjEUMBIGA1UEAwwLUkNNIFRlc3QgQ0EwHhcNMjYxMTIzMTkxMjEzWhcNMzYxMTIw
+MTkxMjEzWjAWMRQwEgYDVQQDDAtSQ00gVGVzdCBDQTBZMBMGByqGSM49AgEGCCqG
+SM49AwEHA0IABDNoLudw7UOau7ugDkofxTGZz9Xt7GKYwu0xoSrAvTcaUkfgb+ds
+TRVzifYfuqErA5uYbcWgdosXr4552qozIn+jYzBhMA8GA1UdEwEB/wQFMAMBAf8w
+DgYDVR0PAQH/BAQDAgEGMB0GA1UdDgQWBBQ//2T0/gK6ocvctNNfAKF2uOslQDAf
+BgNVHSMEGDAWgBQ//2T0/gK6ocvctNNfAKF2uOslQDAKBggqhkjOPQQDAgNJADBG
+AiEA7om6N3aNSi2NcbzsSDC6Otxi9D9EtLAdi8rqOFOaDhkCIQCUHmu7foCelVPd
+76GKlYHzf2h5BAR749Hv+SXQ5n7/HA==
 -----END CERTIFICATE-----
 ";
 
     const SERVER_CRT: &str = "
 -----BEGIN CERTIFICATE-----
-MIIBKDCB0QIUCNNmP3+QSc2eh6+etSaC/hu3FhEwCgYIKoZIzj0EAwIwFjEUMBIG
-A1UEAwwLUkNNIFRlc3QgQ0EwHhcNMjYwODI5MTQxMDQ4WhcNMzYwODI2MTQxMDQ4
-WjAaMRgwFgYDVQQDDA9yY20tdGVzdC1zZXJ2ZXIwWTATBgcqhkjOPQIBBggqhkjO
-PQMBBwNCAASM44aEE/uMr/8oBC7I6hE2p4OjxP3767Dsb6jBBzmJgSO9+NHkhGBZ
-4mvCw1B/pZvlahpu5cCK0FgHRfZXqk0CMAoGCCqGSM49BAMCA0YAMEMCIEFSvv6I
-peTYN6kZvAH2HkG4A0WOUyLUsw0MpupzXMAjAh8THE9H37C+myRofBMf0a6iPuV1
-Wu0396wFByWgI51K
+MIIBsTCCAVegAwIBAgIULUNnrDF809UDJgRhAceg21dypKAwCgYIKoZIzj0EAwIw
+FjEUMBIGA1UEAwwLUkNNIFRlc3QgQ0EwHhcNMjYxMTIzMTkxMjMwWhcNMzYxMTIw
+MTkxMjMwWjAaMRgwFgYDVQQDDA9yY20tdGVzdC1zZXJ2ZXIwWTATBgcqhkjOPQIB
+BggqhkjOPQMBBwNCAARxA3V1ecUqDfZ0ZgovMiEki5l5NZkH+PVztFxcNwEQxZyJ
+8un/JyBaaDwsZwpZrSgz7eZ6u8S8OCIV8LH7pezeo38wfTAMBgNVHRMBAf8EAjAA
+MA4GA1UdDwEB/wQEAwIDiDAdBgNVHQ4EFgQU9UNeiXQ34eCbf1hMOMrrrjFsZEMw
+HwYDVR0jBBgwFoAUP/9k9P4CuqHL3LTTXwChdrjrJUAwHQYDVR0lBBYwFAYIKwYB
+BQUHAwEGCCsGAQUFBwMCMAoGCCqGSM49BAMCA0gAMEUCIArnbHThtOhDDiAkV2iF
+3aIn0EsSNLKli9VNfmnXp3uXAiEA5Zg9xXgyTSPD7x6Df1vdC0W7B3SNvK3CzBPa
+VtNaVIo=
 -----END CERTIFICATE-----
 ";
 
  // PKCS#8 DER for SERVER_CRT's key and an unrelated key.
-    const SERVER_KEY_DER: &[u8] = &[48,129,135,2,1,0,48,19,6,7,42,134,72,206,61,2,1,6,8,42,134,72,
-        206,61,3,1,7,4,109,48,107,2,1,1,4,32,167,181,100,11,7,42,163,6,212,40,128,157,51,141,50,14,
-        81,205,10,160,224,12,97,33,77,174,111,153,245,24,69,8,161,68,3,66,0,4,140,227,134,132,19,
-        251,140,175,255,40,4,46,200,234,17,54,167,131,163,196,253,251,235,176,236,111,168,193,7,57,
-        137,129,35,189,248,209,228,132,96,89,226,107,194,195,80,127,165,155,229,106,26,110,229,192,
-        138,208,88,7,69,246,87,170,77,2];
+    const SERVER_KEY_DER: &[u8] = &[
+        48,129,135,2,1,0,48,19,6,7,42,134,72,206,61,
+        2,1,6,8,42,134,72,206,61,3,1,7,4,109,48,
+        107,2,1,1,4,32,97,72,176,109,56,92,5,146,32,
+        202,179,160,202,189,212,251,188,14,205,234,81,205,164,224,
+        183,34,57,206,148,230,48,84,161,68,3,66,0,4,113,
+        3,117,117,121,197,42,13,246,116,102,10,47,50,33,36,
+        139,153,121,53,153,7,248,245,115,180,92,92,55,1,16,
+        197,156,137,242,233,255,39,32,90,104,60,44,103,10,89,
+        173,40,51,237,230,122,187,196,188,56,34,21,240,177,251,
+        165,236,222];
 
     const OTHER_KEY_DER: &[u8] = &[48,129,135,2,1,0,48,19,6,7,42,134,72,206,61,2,1,6,8,42,134,72,
         206,61,3,1,7,4,109,48,107,2,1,1,4,32,195,130,161,138,153,154,9,143,68,120,174,40,69,218,136,
@@ -489,28 +506,26 @@ Wu0396wFByWgI51K
     }
 
     #[test]
-    fn garbage_client_cert_defers_rejection_to_handshake() {
- // rustls-pemfile 1.0 yields an empty chain for non-PEM input and
- // rustls 0.21 does not reject an empty chain at config-build
- // time; the failure surfaces at the first handshake (no client
- // cert to present). Same deferred pattern as the CA case below.
- // Pinned as current behavior: eager validation would be a
- // hardening change in pki.rs, not a test fix.
+    fn garbage_client_cert_is_rejected_at_build_time() {
+ // rustls 0.23 (webpki 0.103) validates the client chain eagerly in
+ // with_client_auth_cert: non-PEM input yields an empty chain, and an
+ // empty chain is rejected when the config is built. rustls 0.21 used
+ // to defer this to the first handshake; 0.23 fails fast. Pin the new
+ // semantics.
         let r = rcm::pki::create_client_config(CA_CRT.as_bytes(), b"not a pem", SERVER_KEY_DER);
-        assert!(r.is_ok(), "current behavior: empty chain still builds");
+        assert!(r.is_err(), "rustls 0.23: empty client chain must fail at build time");
     }
 
     #[test]
-    fn mismatched_key_defers_rejection_to_handshake() {
- // rustls 0.21 parses the key (any_supported_type) but does not
- // verify that it pairs with the certificate at build time, for
- // either builder. The TLS handshake fails later when the key is
- // used. Pinned as current behavior; a fail-fast check in pki.rs
- // would be a deliberate hardening diff.
+    fn mismatched_key_is_rejected_at_build_time() {
+ // rustls 0.23 verifies the private key against the leaf certificate
+ // inside with_single_cert/with_client_auth_cert, so a mismatched key
+ // pair fails when the config is built rather than at first use.
+ // Fail-fast is a deliberate rustls 0.23 improvement; pin it.
         let r = rcm::pki::create_server_config(SERVER_CRT.as_bytes(), OTHER_KEY_DER, CA_CRT.as_bytes());
-        assert!(r.is_ok(), "current behavior: server config builds with a mismatched key");
+        assert!(r.is_err(), "rustls 0.23: mismatched server key must fail at build time");
         let r = rcm::pki::create_client_config(CA_CRT.as_bytes(), SERVER_CRT.as_bytes(), OTHER_KEY_DER);
-        assert!(r.is_ok(), "current behavior: client config builds with a mismatched key");
+        assert!(r.is_err(), "rustls 0.23: mismatched client key must fail at build time");
     }
 
     #[test]
@@ -526,8 +541,10 @@ Wu0396wFByWgI51K
     #[test]
     fn garbage_ca_yields_empty_root_store_but_builds() {
  // rustls_pemfile::certs silently yields zero certs for non-PEM
- // input, and an empty root store is not rejected at build time.
- // Pinned here so a future hardening change is a deliberate diff.
+ // input, and rustls 0.23 still allows an empty root store at build
+ // time (the failure surfaces when a handshake has no trust anchors
+ // to verify the peer against). Pinned here so a future hardening
+ // change is a deliberate diff.
         let r = rcm::pki::create_client_config(b"not a pem", SERVER_CRT.as_bytes(), SERVER_KEY_DER);
         assert!(r.is_ok(), "current behavior: empty root store still builds");
     }
@@ -801,6 +818,10 @@ mod http_transport {
             interfaces: vec![],
             hibernation_mode: false,
             task_batch_size: 10,
+            country: String::new(),
+            enroll_pubkey: String::new(),
+            enroll_sig: String::new(),
+            dep_report: None,
         }
     }
 

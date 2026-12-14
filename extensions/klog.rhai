@@ -1,12 +1,12 @@
 // klog.rhai - keylogger control helper.
 //
 // Usage: klog <start|stop|dump|status>
-//   start  - install the low-level key/mouse hook + screen/clipboard capture
-//   stop   - remove the hook
-//   dump   - decrypt and return everything captured so far; the
-//            KEYLOG_DUMP: marker makes the server save it to loot
-//   status - probe for captured data (there is no explicit is-running API;
-//            this is stated rather than faked)
+// start - install the low-level key/mouse hook + screen/clipboard capture
+// stop - remove the hook
+// dump - decrypt and return everything captured so far; the
+// KEYLOG_DUMP: marker makes the server save it to loot
+// status - probe for captured data (there is no explicit is-running API;
+// this is stated rather than faked)
 //
 // The hook itself is Windows-only; the API already answers "Not supported"
 // elsewhere and this script surfaces that answer unchanged.

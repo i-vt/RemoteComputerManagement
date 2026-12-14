@@ -43,6 +43,9 @@ FROM build AS test
 RUN cargo +nightly-2026-08-22 test --release --lib 2>&1
 
 # ── Stage 3: Cross-compile Windows agents via the builder ───────────────────
+# Keep this stage green locally BEFORE pushing: tools/check-windows-cross.sh
+# runs `cargo check --target x86_64-pc-windows-gnu --lib` (both feature
+# profiles) - the same compile this stage performs.
 # The builder detects nightly, injects -Zlocation-detail=none -Ztrim-paths
 # -Zbuild-std=std,panic_abort -Zbuild-std-features=panic_immediate_abort and
 # --cfg agent_build, and packs the config as a binary blob.
@@ -105,6 +108,9 @@ COPY client_dll/ /app/client_dll/
 COPY assets/ /app/assets/
 # PIC C template for `--format pic_c` (default --pic-src).
 COPY templates/ /app/templates/
+# Traffic profiles served by GET /api/listeners/profiles; the handler
+# reads them relative to the /app working directory.
+COPY traffic_profiles/ /app/traffic_profiles/
 COPY .cargo/ /app/.cargo/
 COPY gen_certs.sh /opt/rcm/gen_certs.sh
 RUN chmod +x /opt/rcm/server /opt/rcm/builder /opt/rcm/gen_certs.sh

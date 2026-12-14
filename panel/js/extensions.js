@@ -2,14 +2,14 @@
 //
 // Manages two kinds of .rhai files:
 //
-//   extensions (./extensions/)
-//     Agent-side: pushed to the agent via ext:load.
-//     API: GET/PUT/DELETE /api/extensions/:name
+// extensions (./extensions/)
+// Agent-side: pushed to the agent via ext:load.
+// API: GET/PUT/DELETE /api/extensions/:name
 //
-//   modules (./modules/)
-//     Server-side: executed by the server's Rhai engine on session events.
-//     Run with access to send_c2_command() / send_c2_extension().
-//     API: GET /api/modules (list), GET/PUT/DELETE /api/modules/:name
+// modules (./modules/)
+// Server-side: executed by the server's Rhai engine on session events.
+// Run with access to send_c2_command() / send_c2_extension().
+// API: GET /api/modules (list), GET/PUT/DELETE /api/modules/:name
 //
 // Exposes window.ExtManager.listNames(kind) so ReconConfig can read
 // available extensions without an extra fetch.
@@ -32,6 +32,55 @@ window.ExtManager = {
         this._syncDeployUI();
         this._loadAutosaveSettings();
         this._bindAutosaveMenu();
+        this._bindDropzone();  // A8
+    },
+
+    // ── A8: drag-and-drop script upload ─────────────────────────────────────
+    // Dropping a .rhai/.txt file on the editor pane fills the name input and
+    // the code editor (client-side only - nothing is saved until Save).
+    _bindDropzone() {
+        const pane = document.getElementById('ext-editor-pane');
+        if (!pane || pane._dropBound) return;
+        pane._dropBound = true;
+
+        pane.addEventListener('dragover', (ev) => {
+            ev.preventDefault();
+            pane.classList.add('ext-drop-hover');
+        });
+        pane.addEventListener('dragleave', (ev) => {
+            if (ev.target === pane) pane.classList.remove('ext-drop-hover');
+        });
+        pane.addEventListener('drop', (ev) => {
+            ev.preventDefault();
+            pane.classList.remove('ext-drop-hover');
+            const file = ev.dataTransfer?.files?.[0];
+            if (!file) return;
+            if (!/\.(rhai|txt)$/i.test(file.name)) {
+                window.Notify?.toast('Drop a .rhai script file.', 'warning');
+                return;
+            }
+            if (file.size > 1024 * 1024) {
+                window.Notify?.toast('Script too large (max 1 MB).', 'error');
+                return;
+            }
+            const reader = new FileReader();
+            reader.onload = () => {
+                const nameInput = document.getElementById('ext-name-input');
+                const editor = document.getElementById('ext-code-editor');
+                if (nameInput) nameInput.value = file.name.replace(/\.(rhai|txt)$/i, '');
+                if (editor) {
+                    editor.value = String(reader.result ?? '');
+                    this._autosave._dirty = true;
+                }
+                this._current = null;
+                const title = document.getElementById('ext-editor-title');
+                if (title) title.textContent = `Dropped ${file.name} - click Save to upload`;
+                window.Notify?.toast(`Loaded "${file.name}" - review and Save to upload.`, 'info');
+                nameInput?.focus();
+            };
+            reader.onerror = () => window.Notify?.toast('Could not read dropped file.', 'error');
+            reader.readAsText(file);
+        });
     },
 
     // ── Kind switching ────────────────────────────────────────────────────────

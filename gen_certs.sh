@@ -10,14 +10,25 @@ CERTS_DIR="./certs"
 # RECERT env var is kept for back-compat with existing automation; the
 # --recert flag below is the documented spelling.
 RECERT="${RECERT:-0}"
+# --reissue-server: keep the CA and client certs (deployed agents keep
+# working - they pin the CA), regenerate ONLY the server key/cert with
+# freshly detected SANs. This is the fix for "TLS never connects" after
+# the server's public IP changed: the old SAN list no longer covers the
+# IP the panel bakes into agents, rustls rejects the server cert
+# (server log: "received fatal alert: BadCertificate"). The server
+# process must be restarted to load the new cert; agents need NO rebuild.
+REISSUE_SERVER=0
 
 usage() {
     cat <<'EOF'
-Usage: gen_certs.sh [CERTS_DIR] [--recert]
+Usage: gen_certs.sh [CERTS_DIR] [--recert] [--reissue-server]
 
-  CERTS_DIR   output directory for the certificate bundle (default: ./certs)
-  --recert    force CA/certificate regeneration even if a CA already exists
-              (orphans every deployed agent; same effect as RECERT=1)
+  CERTS_DIR         output directory for the certificate bundle (default: ./certs)
+  --recert          force CA/certificate regeneration even if a CA already exists
+                    (orphans every deployed agent; same effect as RECERT=1)
+  --reissue-server  keep CA + client certs, regenerate only the server cert
+                    with current SANs (fix for changed server IP; agents keep
+                    working, server restart required)
 EOF
 }
 
@@ -25,6 +36,8 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --recert)
             RECERT=1; shift ;;
+        --reissue-server)
+            REISSUE_SERVER=1; shift ;;
         -h|--help)
             usage; exit 0 ;;
         -*)
@@ -39,9 +52,13 @@ mkdir -p "$CERTS_DIR"
 # Idempotency guard: agents pin the CA at build time, so regenerating it
 # orphans every deployed agent. Skip when a CA already exists; --recert
 # (or RECERT=1) forces rotation.
-if [[ -s "$CERTS_DIR/ca.crt" && "$RECERT" != "1" ]]; then
+if [[ -s "$CERTS_DIR/ca.crt" && "$RECERT" != "1" && "$REISSUE_SERVER" != "1" ]]; then
     echo "[+] Existing CA preserved (agents keep working; use --recert to rotate)"
     exit 0
+fi
+if [[ "$REISSUE_SERVER" == "1" && ! -s "$CERTS_DIR/ca.key" ]]; then
+    echo "[!] --reissue-server needs an existing CA in $CERTS_DIR (ca.crt + ca.key)" >&2
+    exit 1
 fi
 
 echo "[*] Generating TLS certificates in $CERTS_DIR ..."
@@ -134,6 +151,7 @@ printf 'basicConstraints = CA:FALSE\nkeyUsage = digitalSignature, keyEnciphermen
     > "$EXT_CLIENT"
 
 # ── CA ────────────────────────────────────────────────────────────────────────
+if [[ "$REISSUE_SERVER" != "1" ]]; then
 echo "[*] Generating CA key..."
 openssl genrsa -out "$CERTS_DIR/ca.key" 4096 2>/dev/null
 echo "[*] Signing CA certificate..."
@@ -142,6 +160,9 @@ openssl req -x509 -new -nodes \
     -sha256 -days 3650 \
     -subj "/CN=RCM-CA/O=RCM/C=US" \
     -out  "$CERTS_DIR/ca.crt"
+else
+echo "[*] --reissue-server: keeping existing CA (deployed agents stay valid)"
+fi
 
 # ── Server cert ───────────────────────────────────────────────────────────────
 # NOTE: CN=rcm-server is intentionally different from CA CN=RCM-CA.
@@ -170,6 +191,7 @@ openssl pkcs8 -topk8 -nocrypt \
     -outform DER
 
 # ── Client cert ───────────────────────────────────────────────────────────────
+if [[ "$REISSUE_SERVER" != "1" ]]; then
 echo "[*] Generating client key..."
 openssl genrsa -out "$CERTS_DIR/client.key" 4096 2>/dev/null
 echo "[*] Creating client CSR..."
@@ -190,12 +212,17 @@ openssl pkcs8 -topk8 -nocrypt \
     -in     "$CERTS_DIR/client.key" \
     -out    "$CERTS_DIR/client.key.der" \
     -outform DER
+else
+echo "[*] --reissue-server: keeping existing client cert/key"
+fi
 
 # ── Verify ────────────────────────────────────────────────────────────────────
 echo ""
 echo "[+] Verifying certificate chain..."
 openssl verify -CAfile "$CERTS_DIR/ca.crt" "$CERTS_DIR/server.crt"
+if [[ "$REISSUE_SERVER" != "1" ]]; then
 openssl verify -CAfile "$CERTS_DIR/ca.crt" "$CERTS_DIR/client.crt"
+fi
 
 echo ""
 echo "[+] SAN in server certificate:"

@@ -18,8 +18,8 @@ fn run(script: &str) -> String {
 }
 
 /// Spawn a minimal HTTP echo server on a random loopback port.
-/// GET /*  -> {"url":"http://127.0.0.1:<port><path>"}
-/// POST /*  -> {"data":"<raw body>"}
+/// GET /* -> {"url":"http://127.0.0.1:<port><path>"}
+/// POST /* -> {"data":"<raw body>"}
 /// Returns the bound port. The server handles up to 4 sequential requests
 /// then exits; the JoinHandle can be dropped (server runs in background).
 fn spawn_echo_server() -> u16 {

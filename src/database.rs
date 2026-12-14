@@ -17,7 +17,13 @@ pub struct FullLogEntry {
 }
 
 pub fn init() -> Result<DbPool, Box<dyn std::error::Error>> {
-    let manager = SqliteConnectionManager::file("c2_audit.db")
+    // RCM_DB_PATH overrides the database location (docker-compose sets it
+    // to a DIRECTORY bind mount such as /app/data/c2_audit.db so the WAL
+    // and SHM siblings live on the host too - bind-mounting the single DB
+    // file splits the WAL from the container and the server reads stale
+    // data while host-side writers accumulate an invisible -wal file).
+    let path = std::env::var("RCM_DB_PATH").unwrap_or_else(|_| "c2_audit.db".into());
+    let manager = SqliteConnectionManager::file(path)
         .with_init(|c| c.execute_batch(
             "PRAGMA journal_mode = WAL;
              PRAGMA synchronous = NORMAL;
@@ -167,7 +173,18 @@ pub fn init() -> Result<DbPool, Box<dyn std::error::Error>> {
             finished_at INTEGER
          );
          CREATE INDEX IF NOT EXISTS idx_tasks_session ON queued_tasks(session_id);
-         CREATE INDEX IF NOT EXISTS idx_tasks_status  ON queued_tasks(status);"
+         CREATE INDEX IF NOT EXISTS idx_tasks_status  ON queued_tasks(status);
+
+         CREATE TABLE IF NOT EXISTS session_deps (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id INTEGER NOT NULL,
+            dep_id TEXT NOT NULL,
+            version TEXT NOT NULL,
+            sha256 TEXT,
+            event TEXT NOT NULL,
+            ts_utc TEXT NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS idx_session_deps_session ON session_deps(session_id);"
     )?;
 
     // Migration: profile_data column
@@ -220,6 +237,19 @@ pub fn init() -> Result<DbPool, Box<dyn std::error::Error>> {
              CREATE INDEX IF NOT EXISTS idx_tasks_status  ON queued_tasks(status);"
         ) {
             warn!("Migration queued_tasks: {}", e);
+        }
+    }
+
+    // Migration: session_deps table (for older DBs that pre-date the
+    // dependency depot). The main batch above already creates it with
+    // IF NOT EXISTS; this block mirrors the queued_tasks pattern.
+    let dep_count: i32 = conn.query_row(
+        "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='session_deps'",
+        [], |r| r.get(0)
+    ).unwrap_or(0);
+    if dep_count == 0 {
+        if let Err(e) = conn.execute_batch(SESSION_DEPS_DDL) {
+            warn!("Migration session_deps: {}", e);
         }
     }
 
@@ -797,6 +827,33 @@ pub fn get_webhook_url(conn: &Connection) -> Option<String> {
      .filter(|s| !s.is_empty())
 }
 
+/// Shared secret used to HMAC-SHA256-sign webhook payloads. Generated once
+/// (256-bit, URL-safe base64) and persisted in server_config so receivers
+/// can verify `X-RCM-Signature` headers.
+pub fn get_or_create_webhook_secret(conn: &Connection) -> Option<String> {
+    if let Ok(v) = conn.query_row(
+        "SELECT value FROM server_config WHERE key = 'webhook_secret'",
+        [], |r| r.get::<_, String>(0),
+    ) {
+        return Some(v);
+    }
+    use rand::Rng;
+    let mut rng = rand::rngs::OsRng;
+    let mut bytes = [0u8; 32];
+    for b in bytes.iter_mut() { *b = rng.gen(); }
+    let secret = base64::Engine::encode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, bytes);
+    match conn.execute(
+        "INSERT OR IGNORE INTO server_config (key, value) VALUES ('webhook_secret', ?1)",
+        params![&secret],
+    ) {
+        Ok(_) => Some(secret),
+        Err(e) => {
+            error!("Failed to persist webhook secret: {}", e);
+            None
+        }
+    }
+}
+
 pub fn set_webhook_url(conn: &Connection, url: &str) {
     if let Err(e) = conn.execute(
         "INSERT OR REPLACE INTO server_config (key, value) VALUES ('webhook_url', ?1)",
@@ -943,54 +1000,40 @@ pub fn queue_task(conn: &Connection, session_id: i64, command: &str) -> Result<S
 pub fn poll_and_claim_tasks(conn: &Connection, session_id: i64, limit: usize) -> Vec<QueuedTask> {
     let now = chrono::Utc::now().timestamp();
 
-    let task_ids: Vec<String> = {
-        let mut stmt = match conn.prepare(
-            "SELECT task_id FROM queued_tasks
-              WHERE session_id = ?1 AND status = 'pending'
-              ORDER BY created_at ASC LIMIT ?2"
-        ) {
-            Ok(s) => s,
-            Err(_) => return vec![],
-        };
-        let x = match stmt.query_map(params![session_id, limit as i64], |r| r.get(0)) {
-            Ok(rows) => rows.filter_map(|r| r.ok()).collect(),
-            Err(_) => return vec![],
-        }; x
-    };
-
-    if task_ids.is_empty() { return vec![]; }
-
-    for task_id in &task_ids {
-        let _ = conn.execute(
-            "UPDATE queued_tasks SET status = 'running', claimed_at = ?1
-              WHERE task_id = ?2 AND status = 'pending'",
-            params![now, task_id],
-        );
-    }
-
+    // Claim atomically in ONE statement: the guarded UPDATE can only flip
+    // rows that are still 'pending', and RETURNING hands back exactly the
+    // rows THIS caller claimed. The previous select-then-update-then-select
+    // used second-resolution claimed_at as the ownership discriminator, so
+    // two pollers in the same second could both believe they owned the same
+    // task (duplicate execution).
     let mut stmt = match conn.prepare(
-        "SELECT task_id, session_id, command, status, created_at,
-                claimed_at, result, error, finished_at
-           FROM queued_tasks
-          WHERE task_id IN (SELECT value FROM json_each(?1))
-            AND status = 'running'
-            AND claimed_at = ?2"
+        "UPDATE queued_tasks
+            SET status = 'running', claimed_at = ?2
+          WHERE task_id IN (
+                SELECT task_id FROM queued_tasks
+                 WHERE session_id = ?1 AND status = 'pending'
+                 ORDER BY created_at ASC LIMIT ?3)
+            AND status = 'pending'
+        RETURNING task_id, session_id, command, status, created_at,
+                  claimed_at, result, error, finished_at"
     ) {
         Ok(s) => s,
         Err(_) => return vec![],
     };
 
-    let id_json = serde_json::to_string(&task_ids).unwrap_or_else(|_| "[]".into());
-    let x = match stmt.query_map(params![id_json, now], |r| {
+    let mut tasks: Vec<QueuedTask> = Vec::new();
+    if let Ok(rows) = stmt.query_map(params![session_id, now, limit as i64], |r| {
         Ok(QueuedTask {
             task_id: r.get(0)?, session_id: r.get(1)?, command: r.get(2)?,
             status: r.get(3)?, created_at: r.get(4)?, claimed_at: r.get(5)?,
             result: r.get(6)?, error: r.get(7)?, finished_at: r.get(8)?,
         })
     }) {
-        Ok(rows) => rows.filter_map(|r| r.ok()).collect(),
-        Err(_) => vec![],
-    }; x
+        for row in rows.flatten() {
+            tasks.push(row);
+        }
+    }
+    tasks
 }
 
 pub fn requeue_task(conn: &Connection, task_id: &str) {
@@ -1014,6 +1057,23 @@ pub fn max_command_request_id(conn: &Connection, session_id: u32) -> u64 {
     conn.query_row(
         "SELECT COALESCE(MAX(request_id), 0) FROM command_history WHERE session_id = ?1",
         params![session_id],
+        |row| row.get::<_, i64>(0),
+    ).ok().and_then(|v| u64::try_from(v).ok()).unwrap_or(0)
+}
+
+/// Highest command request_id ever issued to ANY session of this computer.
+/// The agent's replay guard keeps a process-lifetime `last_counter` and
+/// silently drops commands with counter <= last_counter, so a fresh session
+/// (reconnect, C2 fallback, or server restart - the session-scoped counter
+/// used to restart at 1) must resume above everything the agent already
+/// saw, or every subsequent command is discarded as a replay.
+pub fn max_command_request_id_for_computer(conn: &Connection, computer_id: &str) -> u64 {
+    conn.query_row(
+        "SELECT COALESCE(MAX(ch.request_id), 0)
+           FROM command_history ch
+           JOIN sessions s ON ch.session_id = s.id
+          WHERE s.computer_id = ?1",
+        params![computer_id],
         |row| row.get::<_, i64>(0),
     ).ok().and_then(|v| u64::try_from(v).ok()).unwrap_or(0)
 }
@@ -1061,7 +1121,198 @@ pub fn clear_tasks(conn: &Connection, session_id: i64) {
     }
 }
 
+// ── Session Dep Ledger (Dependency Depot) ───────────────────────────────────
+
+/// DDL kept in one const so init, migrations and tests can never drift apart.
+pub const SESSION_DEPS_DDL: &str =
+    "CREATE TABLE IF NOT EXISTS session_deps (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        session_id INTEGER NOT NULL,
+        dep_id TEXT NOT NULL,
+        version TEXT NOT NULL,
+        sha256 TEXT,
+        event TEXT NOT NULL,
+        ts_utc TEXT NOT NULL
+     );
+     CREATE INDEX IF NOT EXISTS idx_session_deps_session ON session_deps(session_id);";
+
+/// One session dep ledger row. `event` is either server-side ("request",
+/// "grant", "denied", "preload", "purge") or agent-reported via dep_event
+/// ("installed", "failed", ... free-form, capped at 64 chars by the caller).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
+pub struct SessionDepEvent {
+    pub id: i64,
+    pub session_id: u32,
+    pub dep_id: String,
+    pub version: String,
+    pub sha256: Option<String>,
+    pub event: String,
+    pub ts_utc: String,
+}
+
+/// Append one dep ledger entry for a session. Returns the row id.
+pub fn record_dep_event(
+    conn: &Connection,
+    session_id: u32,
+    dep_id: &str,
+    version: &str,
+    sha256: Option<&str>,
+    event: &str,
+) -> Result<i64, rusqlite::Error> {
+    conn.execute(
+        "INSERT INTO session_deps (session_id, dep_id, version, sha256, event, ts_utc)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![session_id, dep_id, version, sha256, event, Utc::now().to_rfc3339()],
+    )?;
+    Ok(conn.last_insert_rowid())
+}
+
+/// Every ledger entry for a session, oldest first.
+pub fn list_session_dep_events(conn: &Connection, session_id: u32) -> Vec<SessionDepEvent> {
+    let mut stmt = match conn.prepare(
+        "SELECT id, session_id, dep_id, version, sha256, event, ts_utc
+           FROM session_deps WHERE session_id = ?1 ORDER BY id ASC"
+    ) {
+        Ok(s) => s,
+        Err(_) => return vec![],
+    };
+    let x = match stmt.query_map([session_id], |r| {
+        Ok(SessionDepEvent {
+            id: r.get(0)?,
+            session_id: r.get::<_, i64>(1)? as u32,
+            dep_id: r.get(2)?,
+            version: r.get(3)?,
+            sha256: r.get(4)?,
+            event: r.get(5)?,
+            ts_utc: r.get(6)?,
+        })
+    }) {
+        Ok(rows) => rows.filter_map(|r| r.ok()).collect(),
+        Err(_) => vec![],
+    };
+    x
+}
+
 // ── Tests ─────────────────────────────────────────────────────────────────
+
+
+
+// ── Ticket vault (SOW-3.3/3.6) ──────────────────────────────────────────
+const TICKETS_DDL: &str = "
+CREATE TABLE IF NOT EXISTS tickets (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    principal   TEXT NOT NULL,
+    realm       TEXT NOT NULL,
+    server      TEXT NOT NULL DEFAULT '',
+    etype       INTEGER,
+    key_hex     TEXT,
+    ccache      BLOB,
+    kirbi       BLOB,
+    source      TEXT,
+    expires     INTEGER,
+    created_by  TEXT,
+    created_at  TEXT NOT NULL DEFAULT (datetime('now')),
+    checkouts   INTEGER NOT NULL DEFAULT 0
+);";
+
+pub fn ticket_import(
+    conn: &Connection,
+    principal: &str,
+    realm: &str,
+    server: &str,
+    etype: Option<i32>,
+    key_hex: Option<&str>,
+    ccache: Option<&[u8]>,
+    kirbi: Option<&[u8]>,
+    source: Option<&str>,
+    expires: Option<i64>,
+    created_by: &str,
+) -> Result<i64, String> {
+    conn.execute(TICKETS_DDL, []).map_err(|e| e.to_string())?;
+    conn.execute(
+        "INSERT INTO tickets (principal, realm, server, etype, key_hex, ccache, kirbi, source, expires, created_by)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        rusqlite::params![
+            principal, realm, server, etype, key_hex, ccache, kirbi, source, expires, created_by
+        ],
+    ).map_err(|e| e.to_string())?;
+    Ok(conn.last_insert_rowid())
+}
+
+#[derive(serde::Serialize)]
+pub struct TicketRow {
+    pub id: i64,
+    pub principal: String,
+    pub realm: String,
+    pub server: String,
+    pub etype: Option<i32>,
+    pub key_hex: Option<String>,
+    pub has_ccache: bool,
+    pub has_kirbi: bool,
+    pub source: Option<String>,
+    pub expires: Option<i64>,
+    pub created_at: String,
+    pub checkouts: i64,
+}
+
+pub fn ticket_list(conn: &Connection) -> Result<Vec<TicketRow>, String> {
+    conn.execute(TICKETS_DDL, []).map_err(|e| e.to_string())?;
+    let mut stmt = conn.prepare(
+        "SELECT id, principal, realm, server, etype, key_hex,
+                CASE WHEN ccache IS NULL THEN 0 ELSE 1 END,
+                CASE WHEN kirbi IS NULL THEN 0 ELSE 1 END,
+                source, expires, created_at, checkouts
+         FROM tickets ORDER BY id DESC"
+    ).map_err(|e| e.to_string())?;
+    let rows = stmt.query_map([], |r| {
+        Ok(TicketRow {
+            id: r.get(0)?,
+            principal: r.get(1)?,
+            realm: r.get(2)?,
+            server: r.get(3)?,
+            etype: r.get(4)?,
+            key_hex: r.get(5)?,
+            has_ccache: r.get::<_, i64>(6)? != 0,
+            has_kirbi: r.get::<_, i64>(7)? != 0,
+            source: r.get(8)?,
+            expires: r.get(9)?,
+            created_at: r.get(10)?,
+            checkouts: r.get(11)?,
+        })
+    }).map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for r in rows {
+        out.push(r.map_err(|e| e.to_string())?);
+    }
+    Ok(out)
+}
+
+pub fn ticket_get_blob(conn: &Connection, id: i64, kind: &str) -> Result<Option<(Vec<u8>, String)>, String> {
+    let col = if kind == "ccache" { "ccache" } else { "kirbi" };
+    let sql = format!("SELECT {}, principal FROM tickets WHERE id = ?1", col);
+    let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+    let mut rows = stmt.query(rusqlite::params![id]).map_err(|e| e.to_string())?;
+    if let Some(row) = rows.next().map_err(|e| e.to_string())? {
+        let blob: Option<Vec<u8>> = row.get(0).map_err(|e| e.to_string())?;
+        let principal: String = row.get(1).map_err(|e| e.to_string())?;
+        Ok(blob.map(|b| (b, principal)))
+    } else {
+        Ok(None)
+    }
+}
+
+pub fn ticket_checkout(conn: &Connection, id: i64) -> Result<(), String> {
+    conn.execute("UPDATE tickets SET checkouts = checkouts + 1 WHERE id = ?1", rusqlite::params![id])
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub fn ticket_delete(conn: &Connection, id: i64) -> Result<bool, String> {
+    conn.execute(TICKETS_DDL, []).map_err(|e| e.to_string())?;
+    let n = conn.execute("DELETE FROM tickets WHERE id = ?1", rusqlite::params![id])
+        .map_err(|e| e.to_string())?;
+    Ok(n > 0)
+}
 
 #[cfg(test)]
 mod queued_task_tests {
@@ -1286,4 +1537,62 @@ pub fn mark_ioc_cleaned(conn: &Connection, ioc_id: i64) -> rusqlite::Result<usiz
 
 pub fn delete_ioc(conn: &Connection, ioc_id: i64) -> rusqlite::Result<usize> {
     conn.execute("DELETE FROM iocs WHERE id = ?1", [ioc_id])
+}
+
+#[cfg(test)]
+mod session_deps_tests {
+    use super::*;
+
+    fn in_memory_db() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SESSION_DEPS_DDL).unwrap();
+        conn
+    }
+
+    #[test]
+    fn record_and_query_roundtrip() {
+        let conn = in_memory_db();
+        let sha = "aa".repeat(32);
+        let id = record_dep_event(&conn, 7, "shot", "1.0.0", Some(&sha), "grant").unwrap();
+        assert!(id > 0);
+        let rows = list_session_dep_events(&conn, 7);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].session_id, 7);
+        assert_eq!(rows[0].dep_id, "shot");
+        assert_eq!(rows[0].version, "1.0.0");
+        assert_eq!(rows[0].sha256.as_deref(), Some(sha.as_str()));
+        assert_eq!(rows[0].event, "grant");
+        assert!(!rows[0].ts_utc.is_empty());
+    }
+
+    #[test]
+    fn query_scopes_to_session_and_orders_oldest_first() {
+        let conn = in_memory_db();
+        record_dep_event(&conn, 1, "a", "1.0.0", None, "request").unwrap();
+        record_dep_event(&conn, 2, "b", "2.0.0", None, "grant").unwrap();
+        record_dep_event(&conn, 1, "a", "1.0.0", None, "installed").unwrap();
+        let rows = list_session_dep_events(&conn, 1);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].event, "request");
+        assert_eq!(rows[1].event, "installed");
+        assert!(rows[1].id > rows[0].id);
+    }
+
+    #[test]
+    fn sha256_is_nullable() {
+        let conn = in_memory_db();
+        record_dep_event(&conn, 3, "a", "1.0.0", None, "denied").unwrap();
+        let rows = list_session_dep_events(&conn, 3);
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].sha256.is_none());
+    }
+
+    #[test]
+    fn ddl_is_idempotent_for_migrations() {
+        let conn = in_memory_db();
+        // Second application must be a no-op (migration path).
+        conn.execute_batch(SESSION_DEPS_DDL).unwrap();
+        record_dep_event(&conn, 1, "a", "1.0.0", None, "request").unwrap();
+        assert_eq!(list_session_dep_events(&conn, 1).len(), 1);
+    }
 }

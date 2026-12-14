@@ -1,16 +1,16 @@
 // src/api/routes/downloads.rs
 //
 // GET /api/hosts/:id/screenshots
-//   Lists the RCM Sec-11 screenshots stored in the session's package,
-//   newest-first, so the panel can pick up the latest capture.
+// Lists the RCM Sec-11 screenshots stored in the session's package,
+// newest-first, so the panel can pick up the latest capture.
 //
 // GET /api/downloads/*path
-//   Serves any file under the server-side `downloads/` directory.
-//   Path traversal is blocked by rejecting `..` components.
-//   Requires X-API-KEY auth (enforced by the router's middleware layer)
-//   plus an operator-or-admin role; query-string keys are not accepted.
-//   NOTE: this route must never be registered in public_routes - it serves
-//   screenshots, keylog dumps, and exfiltrated files.
+// Serves any file under the server-side `downloads/` directory.
+// Path traversal is blocked by rejecting `..` components.
+// Requires X-API-KEY auth (enforced by the router's middleware layer)
+// plus an operator-or-admin role; query-string keys are not accepted.
+// NOTE: this route must never be registered in public_routes - it serves
+// screenshots, keylog dumps, and exfiltrated files.
 
 use axum::{
     extract::{Path, State},
@@ -191,8 +191,9 @@ pub async fn serve_download(
         return StatusCode::NOT_FOUND.into_response();
     };
 
-    match tokio::fs::read(&full).await {
-        Ok(bytes) => {
+    // Stream the file instead of slurping it into RAM - loot files can be GBs.
+    match tokio::fs::File::open(&full).await {
+        Ok(file) => {
             // Guess MIME type from extension; fall back to octet-stream
             let mime = match full.extension().and_then(|e| e.to_str()).unwrap_or("") {
                 "png"  => "image/png",
@@ -201,10 +202,14 @@ pub async fn serve_download(
                 "txt"  => "text/plain",
                 _      => "application/octet-stream",
             };
+            // StreamBody (http-body 0.4) streams without buffering the
+            // whole loot file in RAM; works on hyper 0.14 without the
+            // optional `stream` feature.
+            let stream = tokio_util::io::ReaderStream::new(file);
             (
                 StatusCode::OK,
                 [(header::CONTENT_TYPE, mime)],
-                bytes,
+                axum::body::StreamBody::new(stream),
             ).into_response()
         }
         Err(_) => StatusCode::NOT_FOUND.into_response(),
@@ -275,14 +280,64 @@ fn list_dir(rel: &str) -> Vec<LootEntry> {
 /// GET /api/loot?path=<optional_subpath>
 pub async fn list_loot(
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
+    Extension(operator): Extension<OperatorInfo>,
 ) -> impl IntoResponse {
+    // Loot filenames are operationally sensitive - same bar as downloading.
+    if !operator.can_execute() {
+        return (StatusCode::FORBIDDEN, Json(serde_json::json!({"error": "Insufficient permissions"}))).into_response();
+    }
     let subpath = params.get("path").map(|s| s.as_str()).unwrap_or("");
     let entries = tokio::task::spawn_blocking({
         let subpath = subpath.to_string();
         move || list_dir(&subpath)
     }).await.unwrap_or_default();
 
-    Json(serde_json::json!({ "path": subpath, "entries": entries }))
+    Json(serde_json::json!({ "path": subpath, "entries": entries })).into_response()
+}
+
+/// GET /api/loot/hash?path=<relative_file_path>
+/// Streamed sha256 of one loot file (never slurped into RAM - loot files
+/// can be GBs). Used by the loot view hash column.
+pub async fn hash_loot(
+    axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
+    Extension(operator): Extension<OperatorInfo>,
+) -> Response {
+    if !operator.can_execute() {
+        return (StatusCode::FORBIDDEN, Json(serde_json::json!({"error": "Insufficient permissions"}))).into_response();
+    }
+    let rel = params.get("path").map(|s| s.as_str()).unwrap_or("");
+    // Same traversal guard as list_dir: drop empty and ".." segments.
+    let safe: PathBuf = rel
+        .split('/')
+        .filter(|seg| !seg.is_empty() && *seg != ".." && !seg.contains(".."))
+        .collect();
+    if safe.components().count() == 0 {
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": "path required"}))).into_response();
+    }
+    let base = PathBuf::from(crate::config::config().rcm.storage_base.as_str());
+    let Some(full) = resolve_under_base(&base, &safe) else {
+        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "not found"}))).into_response();
+    };
+    if !full.is_file() {
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": "not a file"}))).into_response();
+    }
+
+    let hashed = tokio::task::spawn_blocking(move || -> Result<(u64, String), String> {
+        use sha2::Digest as _;
+        let mut file = std::fs::File::open(&full).map_err(|e| e.to_string())?;
+        let size = file.metadata().map_err(|e| e.to_string())?.len();
+        let mut hasher = sha2::Sha256::new();
+        std::io::copy(&mut file, &mut hasher).map_err(|e| e.to_string())?;
+        Ok((size, format!("{:x}", hasher.finalize())))
+    }).await;
+
+    match hashed {
+        Ok(Ok((size, sha256))) => (StatusCode::OK, Json(serde_json::json!({
+            "path": rel, "size": size, "sha256": sha256,
+        }))).into_response(),
+        _ => (StatusCode::INTERNAL_SERVER_ERROR,
+              Json(serde_json::json!({"error": "hash failed"}))).into_response(),
+    }
 }
 
 /// GET /api/loot/zip?path=<folder_path>

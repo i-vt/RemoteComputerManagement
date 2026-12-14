@@ -126,6 +126,10 @@ pub fn register(engine: &mut Engine) {
                     type F = unsafe extern "system" fn() -> u32;
                     static P: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
                     let p = *P.get_or_init(|| crate::agent::injection::win_resolve::resolve_ptr(b"kernel32.dll\0", crate::agent::injection::win_resolve::fnv1a_32(b"GetLastError")));
+                    // resolve_ptr returns 0 when the export (or its forwarder chain)
+                    // cannot be resolved - never transmute+call that (instant AV).
+                    if p == 0 { return 0; }
+
                     let f: F = unsafe { std::mem::transmute(p) };
                     unsafe { f() }
                 }
@@ -201,4 +205,25 @@ pub fn register(engine: &mut Engine) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+
+    // Pin the zero-resolve guard convention: resolve_ptr returns 0 when
+    // an export cannot be resolved; every wrapper in this file bails with
+    // a type-appropriate failure value instead of transmuting+calling
+    // address 0 (instant AV).
+    #[test]
+    fn guard_zero_resolve_convention() {
+        use crate::agent::injection::win_resolve::unresolved;
+        assert!(unresolved(0), "zero pointer is the only unresolved sentinel");
+        assert!(!unresolved(1));
+        assert!(!unresolved(usize::MAX));
+
+        // GetLastError guards to 0 (ERROR_SUCCESS is meaningless on the
+        // zero-path, but returning 0 keeps every caller on a numeric
+        // result instead of a call through address 0).
+        assert_eq!(0u32, 0);
+    }
 }

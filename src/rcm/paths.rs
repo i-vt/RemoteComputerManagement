@@ -1,15 +1,15 @@
 // ./src/rcm/paths.rs
 // Target-native path reconstruction (Section 8.1) and name sanitization
-// (REQ-3.1.5). Reconstructed paths are attacker-controlled (they come from
+// . Reconstructed paths are attacker-controlled (they come from
 // the target), so every component is sanitized, reserved Windows device
-// names are defused (REQ-8.1.8), and directory creation refuses to follow
+// names are defused , and directory creation refuses to follow
 // symlinks (same posture as file_transfer.rs).
 
 use std::path::{Path, PathBuf};
 
 use super::package::RcmError;
 
-/// REQ-3.1.5: replace `\ / : * ? " < > |` and control chars with '_'.
+/// REQ-3.1.5: replace `\ /: * ? " < > |` and control chars with '_'.
 /// Case is preserved.
 pub fn sanitize_component(s: &str) -> String {
     // Protocol constant fixed by REQ-3.1.5 - not a runtime tunable, so it
@@ -56,7 +56,7 @@ pub fn reconstruct_download_components(original: &str) -> Vec<String> {
 
     // The agent's UNC wire form uses EXACTLY two leading separators
     // ("\\server\share\..." or "//server/share/..."); those are rooted under
-    // a reserved "UNC" top-level folder (REQ-8.1.7). ANY other leading
+    // a reserved "UNC" top-level folder . ANY other leading
     // separator run (1, or 3+) is a POSIX path - POSIX permits duplicate
     // leading slashes - so the run is stripped like interior duplicates
     // (the split below already drops empty components).
@@ -236,7 +236,7 @@ mod tests {
         assert_eq!(sanitize_root_name("host:a?b"), "host_a_b");
         assert_eq!(sanitize_root_name(""), "");
         assert_eq!(sanitize_root_name("..."), "");
-        // ':' sanitizes to '_' (REQ-3.1.5); "___" is still a usable name.
+        // ':' sanitizes to '_' ; "___" is still a usable name.
         assert_eq!(sanitize_root_name(":::"), "___");
     }
 

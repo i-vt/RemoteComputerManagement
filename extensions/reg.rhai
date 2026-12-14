@@ -1,12 +1,12 @@
 // reg.rhai - Windows registry read/write helper.
 //
 // Usage:
-//   reg read   <hive> <key> <value_name>          -> value as string
-//   reg write  <hive> <key> <value_name> <data>   -> REG_SZ write
-//   reg delval <hive> <key> <value_name>
-//   reg delkey <hive> <parent_key> <subkey>
-//   reg lskeys <hive> <key>                       -> JSON array of subkeys
-//   reg lsvals <hive> <key>                       -> JSON array of values
+// reg read <hive> <key> <value_name> -> value as string
+// reg write <hive> <key> <value_name> <data> -> REG_SZ write
+// reg delval <hive> <key> <value_name>
+// reg delkey <hive> <parent_key> <subkey>
+// reg lskeys <hive> <key> -> JSON array of subkeys
+// reg lsvals <hive> <key> -> JSON array of values
 //
 // hive: HKCU | HKLM | HKCR | HKU. Writes are REG_SZ only (API limitation,
 // stated here so operators do not expect DWORD/BINARY).

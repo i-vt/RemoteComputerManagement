@@ -55,6 +55,10 @@ pub struct RportfwdRequest {
     pub bind_port: u16,
     pub target_host: String,
     pub target_port: u16,
+    /// Bind address for the pivot listen. Empty/absent = 0.0.0.0 (default,
+    /// the feature's purpose). Loopback values keep the forward internal.
+    #[serde(default)]
+    pub bind_host: String,
 }
 
 #[derive(Serialize)]

@@ -46,6 +46,11 @@ x-env: &env
   RUST_TEST_NOCAPTURE: "1"
   RUST_BACKTRACE: "1"
 
+# /build/target lives on a named volume so compiled artifacts persist
+# between runs and are never baked into the image (see Dockerfile.unit).
+x-vols: &vols
+  - "rcm-target-cache:/build/target"
+
 services:
 
   # ── Full suite — NO FILTER ─────────────────────────────────────────────────
@@ -55,6 +60,7 @@ services:
   unit-all:
     build: *build
     environment: *env
+    volumes: *vols
     command: cargo test -- --nocapture --test-threads=1
 
   # ── Individual module services — for targeted debugging only ───────────────
@@ -64,24 +70,28 @@ services:
   unit-topology:
     build: *build
     environment: *env
+    volumes: *vols
     command: >
       cargo test --lib topology::tests -- --nocapture --test-threads=1
 
   unit-transport:
     build: *build
     environment: *env
+    volumes: *vols
     command: >
       cargo test --lib transport::tests -- --nocapture --test-threads=1
 
   unit-database:
     build: *build
     environment: *env
+    volumes: *vols
     command: >
       cargo test --lib queued_task_tests -- --nocapture --test-threads=1
 
   unit-hibernation:
     build: *build
     environment: *env
+    volumes: *vols
     command: >
       cargo test --lib hibernation::tests -- --nocapture --test-threads=1
 
@@ -91,6 +101,7 @@ services:
     build: *build
     image: rcm-unit-tests-unit-all   # reuse the pre-built unit-all image
     environment: *env
+    volumes: *vols
     command: >
       cargo test --test test_utils network_interfaces -- --nocapture --test-threads=1
 
@@ -98,6 +109,7 @@ services:
     build: *build
     image: rcm-unit-tests-unit-all   # reuse the pre-built unit-all image
     environment: *env
+    volumes: *vols
     command: cargo test --test test_extension -- --nocapture --test-threads=1
 
   # Integration test suites (run specific test files)
@@ -105,16 +117,25 @@ services:
     build: *build
     image: rcm-unit-tests-unit-all   # reuse the pre-built unit-all image
     environment: *env
+    volumes: *vols
     command: cargo test --test test_dga -- --nocapture --test-threads=1
 
   unit-fallback:
     build: *build
     image: rcm-unit-tests-unit-all   # reuse the pre-built unit-all image
     environment: *env
+    volumes: *vols
     command: cargo test --test test_fallback -- --nocapture --test-threads=1
 
   unit-shellcode:
     build: *build
     image: rcm-unit-tests-unit-all   # reuse the pre-built unit-all image
     environment: *env
+    volumes: *vols
     command: cargo test --test test_shellcode -- --nocapture --test-threads=1
+
+# Named volume holding cargo's incremental build cache (target/).
+# Created on first run; survives `compose run --rm` and Jenkins workspace
+# wipes, so repeat CI runs only recompile changed crates.
+volumes:
+  rcm-target-cache:

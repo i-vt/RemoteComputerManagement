@@ -111,17 +111,17 @@ fn end_to_end_rcm_spec_v2_1() {
     // ── Chunk flow: .part + .part.state, strict order, finalize (6.3.5) ─
     let dmeta = CollectedMeta::default();
     assert!(!pm
-        .store_collected_chunk("/etc/passwd", 0, 2, b"root:x:0", "t-pw", &dmeta)
+        .store_collected_chunk("/etc/passwd", 0, 2, b"root:x:0", "t-pw", &dmeta, None)
         .unwrap());
     assert!(root.join("downloads/etc/passwd.part").exists());
     assert!(root.join("downloads/etc/passwd.part.state").exists());
     // Out-of-order delivery rejected, partial file retained.
     assert!(pm
-        .store_collected_chunk("/etc/passwd", 3, 2, b"!!!", "t-pw", &dmeta)
+        .store_collected_chunk("/etc/passwd", 3, 2, b"!!!", "t-pw", &dmeta, None)
         .is_err());
     assert!(root.join("downloads/etc/passwd.part").exists());
     assert!(pm
-        .store_collected_chunk("/etc/passwd", 1, 2, b":0:", "t-pw", &dmeta)
+        .store_collected_chunk("/etc/passwd", 1, 2, b":0:", "t-pw", &dmeta, None)
         .unwrap());
     assert!(!root.join("downloads/etc/passwd.part").exists());
     assert!(!root.join("downloads/etc/passwd.part.state").exists());
@@ -158,7 +158,7 @@ fn end_to_end_rcm_spec_v2_1() {
     assert!(i_dl < i_etc && i_etc < i_fp);
     assert_eq!(pm.verify().unwrap(), Vec::<String>::new());
 
-    // ── Store after seal + reseal -> manifest.RCM.1.xml (REQ-17.2.6) ────
+    // ── Store after seal + reseal -> manifest.RCM.1.xml ────
     pm.store_collected("C:\\WINDOWS\\plAns2.txt", b"plans-2", &dmeta)
         .unwrap();
     let m1 = pm.seal().unwrap();
@@ -252,7 +252,7 @@ fn end_to_end_rcm_spec_v2_1() {
     assert!(sdoc.contains("<originalsize>680x320</originalsize>"));
     assert!(sdoc.contains("<activewindow>True</activewindow>"));
     assert!(sdoc.contains("<isfullscreen>False</isfullscreen>"));
-    // Screenshot sidecar timestamp = capture time (REQ-4.2.5).
+    // Screenshot sidecar timestamp = capture time .
     assert!(sdoc.contains("<timestamp>2026-01-06T09:21:33.0000000Z</timestamp>"));
 
     // ── Canonical timestamps everywhere we emitted one ──────────────────

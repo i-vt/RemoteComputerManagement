@@ -27,7 +27,24 @@ use rcm::agent::evasion;
 fn detection_symbols_resolve() {
     let _ = evasion::is_virtualized();
     let _ = evasion::is_bad_parent(&[]);
-    // run_decoy() is intentionally not called - it calls std::process::exit(1).
+    // run_decoy() is intentionally not called - it may exit the process.
+    // Its policy engine (resolve_sandbox_decision) is exercised below and
+    // in detection.rs unit tests instead.
+}
+
+// The sandbox-decoy resolver is reachable at the module boundary and
+// defaults to the historical behavior (fake loader error, exit 1) when no
+// layer overrides it.
+#[test]
+fn sandbox_policy_resolution_defaults_to_decoy() {
+    let file = rcm::config::SelfDefenseConfig::default();
+    let d = evasion::resolve_sandbox_decision(None, None, |_| None, &file, false)
+        .expect("default resolution");
+    assert_eq!(d.policy, evasion::SandboxPolicy::Decoy);
+    assert_eq!(d.exit_code, Some(1));
+    assert!(!d.self_remove);
+    // The default message is the historical fake libssl loader error.
+    assert!(d.stderr.unwrap().contains("libssl.so.1.1"));
 }
 
 #[test]
@@ -91,26 +108,10 @@ fn patching_errors_contain_windows_only_message() {
     }
 }
 
-#[cfg(not(target_os = "windows"))]
-#[test]
-fn heap_aes_stubs_fail_loudly_on_non_windows() {
-    // Non-Windows stubs must not report success: Ok(0) surfaced as
-    // "0 blocks encrypted" with exit code 0, implying masking happened.
-    assert!(evasion::encrypt_heap_aes256gcm(&[0u8; 32], &[0u8; 12]).is_err());
-    assert!(evasion::decrypt_heap_aes256gcm(&[0u8; 32], &[0u8; 12]).is_err());
-}
-
-
-
-#[cfg(not(target_os = "windows"))]
-#[test]
-fn suspend_resume_round_trip_is_safe_on_non_windows() {
-    // On non-Windows these are no-ops; the important thing is they
-    // do not panic and the round-trip completes.
-    let handles = evasion::suspend_other_threads();
-    assert!(handles.is_empty(), "non-Windows suspend must return empty vec");
-    evasion::resume_threads(handles); // must not panic on empty input
-}
+// NOTE: the old heap-AES stubs and thread suspend/resume round-trip tests
+// were removed with the thread-suspension heap walk (commit 2d8883c). The
+// string vault that replaced them is covered by the strcrypt_rt unit tests
+// (vault_seal_open_round_trip, vault_seal_changes_bytes_and_open_restores).
 
 #[cfg(not(target_os = "windows"))]
 #[test]

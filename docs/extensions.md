@@ -27,6 +27,12 @@ or pick one from the **Scripts** page (Deploy button), which calls
 automatically; output streams back in real time. Arguments arrive in the
 script as the `args` array.
 
+Extensions can pull in packaged dependencies: a `// requires: dep:<id>`
+pragma near the top of the script makes the agent fetch and install the dep
+from the server depot before the script runs (see
+[Dependencies](dependencies.md)). The high-risk groups (PowerShell execution,
+credential harvesting, injection, media, persistence) ship as depot deps.
+
 The Scripts page and the API (`GET/PUT/DELETE /api/extensions/:name`,
 `/api/modules/:name`) can create, edit, and delete both kinds of script live
 on the server.
@@ -162,9 +168,16 @@ instead of reusing it on a real target.
 | `internal_credential_sweep()` | String | All sources below in one pass |
 | `internal_ssh_keys(home)` | String | SSH private keys under a home dir |
 | `internal_aws_credentials()` / `internal_vault_token()` / `internal_kube_config()` / `internal_docker_config()` / `internal_git_credentials()` / `internal_npm_token()` | String | Cloud/CLI secret files |
-| `internal_chrome_cookies(profile?)` | String | Chrome Cookies DB (read-only) |
+| `internal_chrome_cookies(profile?)` | String | Chrome Cookies DB (WAL-aware snapshot, hex blobs) |
+| `internal_chrome_decrypt_v10(blob, key)` / `internal_chrome_decrypt_v11(blob, key)` | String | Chromium v10/v11 AES-256-GCM decrypt. Inputs are base64 or `hex:`-prefixed; returns hex plaintext. v20 app-bound blobs return an honest error |
+| `internal_chrome_masterkey_from_local_state(json)` | String | Master key (base64) from Local State: DPAPI unwrap on Windows, PBKDF2 fallback on Linux. App-bound keys (Chrome >= 127) return an honest error |
 | `internal_chrome_decrypt_linux(blob)` | String | Chrome keyring AES decrypt (Linux) |
+| `internal_login_data_parse(db_b64)` / `internal_login_data_parse(db_b64, key)` | String | Login Data DB image (from `internal_sqlite_locked_read`) to JSON rows; with a master key, v10/v11 passwords are decrypted |
+| `internal_history_parse(db_b64)` | String | History DB image to JSON (Chromium `urls` and Firefox `moz_places` autodetected) |
+| `internal_bookmarks_parse(data_b64)` | String | Bookmarks to JSON rows (Chromium Bookmarks JSON or Firefox places.sqlite autodetected) |
+| `internal_sqlite_locked_read(path)` | String | Snapshot a locked SQLite DB (copies `-wal`/`-shm` sidecars, checkpoints WAL) to base64 bytes; temp files are removed |
 | `internal_firefox_logins(profile?)` | String | Firefox logins.json (NSS ciphertext) |
+| `internal_firefox_nss_decrypt(logins_b64, key4_b64, password_b64)` | String | Full NSS decrypt: key4.db password-check + master-key unwrap (legacy 3DES or PBES2/AES-256), then logins.json values. Wrong master passwords return an honest error |
 | `internal_dpapi_decrypt(blob)` | String | CryptUnprotectData (Windows) |
 | `internal_token_steal(pid)` | String | Impersonate a process token (Windows) |
 
