@@ -2,7 +2,7 @@
 # and build artifacts out of version control.
 
 # TLS / signing key material
-certs/*.key
+certs/*
 *.der
 
 # Per-build and legacy server key files (ed25519 private keys, plaintext)
