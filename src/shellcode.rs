@@ -226,14 +226,19 @@ pub fn pe_export_names(pe: &[u8]) -> Result<Vec<String>, ShellcodeError> {
 
 /// Convert a raw x64 DLL into position-independent shellcode.
 ///
-/// Byte-for-byte compatible with sRDI's `ConvertToShellcode(dll, hash,
-/// user_data, flags)` for 64-bit inputs.
+/// Uses sRDI's 69-byte bootstrap and embedded loader, with the Win64 stack
+/// argument slots matched to the precompiled RDI stub's `LoadDLL` signature.
 pub fn convert_dll_to_shellcode(
     dll: &[u8],
     opts: &ShellcodeOptions,
 ) -> Result<Vec<u8>, ShellcodeError> {
     validate_x64_dll(dll)?;
-    Ok(assemble_shellcode(RDI_STUB_X64, dll, opts))
+    Ok(assemble_shellcode(
+        RDI_STUB_X64,
+        dll,
+        opts,
+        BootstrapStackLayout::Rdi,
+    ))
 }
 
 /// Convert a raw x64 PE (typically an EXE) into position-independent
@@ -248,16 +253,41 @@ pub fn convert_pe_to_shellcode(
     opts: &ShellcodeOptions,
 ) -> Result<Vec<u8>, ShellcodeError> {
     validate_x64_pe(pe)?;
-    Ok(assemble_shellcode(EXE_STUB_X64, pe, opts))
+    Ok(assemble_shellcode(
+        EXE_STUB_X64,
+        pe,
+        opts,
+        BootstrapStackLayout::Exe,
+    ))
+}
+
+/// The two precompiled stubs currently consume their stack arguments in
+/// different slots. Keep the distinction explicit so fixing RDI cannot
+/// silently regress the working EXE/OEP path.
+#[derive(Clone, Copy)]
+enum BootstrapStackLayout {
+    /// LoadDLL(..., pvShellcodeBase, dwFlags): Win64 fifth/sixth arguments.
+    Rdi,
+    /// The existing EXE stub reads flags from the first outgoing stack slot.
+    Exe,
 }
 
 /// Shared bootstrap builder: 69-byte RIP-capturing bootstrap + loader stub
-/// + raw PE + user data. `stub` is either RDI_STUB_X64 (DLL) or
-/// EXE_STUB_X64 (EXE/OEP); the bootstrap only depends on the stub length.
-fn assemble_shellcode(stub: &[u8], dll: &[u8], opts: &ShellcodeOptions) -> Vec<u8> {
+/// + raw PE + user data. Instruction lengths are identical for both stack
+/// layouts, so stub-relative offsets remain unchanged.
+fn assemble_shellcode(
+    stub: &[u8],
+    dll: &[u8],
+    opts: &ShellcodeOptions,
+    layout: BootstrapStackLayout,
+) -> Vec<u8> {
     let mut b: Vec<u8> = Vec::with_capacity(
         BOOTSTRAP_SIZE_X64 + stub.len() + dll.len() + opts.user_data.len(),
     );
+    let (sc_base_slot, flags_slot) = match layout {
+        BootstrapStackLayout::Rdi => (0x20, 0x28),
+        BootstrapStackLayout::Exe => (0x28, 0x20),
+    };
 
     // call $+5 - pushes RIP of the following instruction onto the stack
     b.extend_from_slice(&[0xE8, 0x00, 0x00, 0x00, 0x00]);
@@ -285,12 +315,12 @@ fn assemble_shellcode(stub: &[u8], dll: &[u8], opts: &ShellcodeOptions) -> Vec<u
     b.extend_from_slice(&[0x48, 0x83, 0xE4, 0xF0]); // and rsp, -16
     b.extend_from_slice(&[0x48, 0x83, 0xEC, 0x30]); // sub rsp, 0x30 (shadow space + args)
 
-    b.extend_from_slice(&[0x48, 0x89, 0x4C, 0x24, 0x28]); // mov [rsp+0x28], rcx (arg5: sc base)
+    b.extend_from_slice(&[0x48, 0x89, 0x4C, 0x24, sc_base_slot]); // mov [rsp+slot], rcx (sc base)
 
     b.extend_from_slice(&[0x48, 0x81, 0xC1]); // add rcx, <dll offset> (arg1: dll ptr)
     b.extend_from_slice(&dll_offset.to_le_bytes());
 
-    b.extend_from_slice(&[0xC7, 0x44, 0x24, 0x20]); // mov dword [rsp+0x20], <flags> (arg6)
+    b.extend_from_slice(&[0xC7, 0x44, 0x24, flags_slot]); // mov dword [rsp+slot], <flags>
     b.extend_from_slice(&opts.flags.to_le_bytes());
 
     b.push(0xE8); // call <RDI stub> - RIP-relative, target = BOOTSTRAP_SIZE_X64
@@ -457,18 +487,36 @@ mod tests {
         assert_eq!(&sc[21..23], &[0x41, 0xB9]);
         assert_eq!(read_u32_le(&sc, 23), Some(7));
 
+        // RDI arg5 (shellcode base) belongs in the fifth-argument slot.
+        assert_eq!(&sc[39..44], &[0x48, 0x89, 0x4C, 0x24, 0x20]);
+
         // add rcx, dll_offset (opcode at 44, imm at 47)
         assert_eq!(&sc[44..47], &[0x48, 0x81, 0xC1]);
         assert_eq!(read_u32_le(&sc, 47), Some(dll_offset));
 
-        // mov dword [rsp+0x20], flags (opcode at 51, imm at 55)
-        assert_eq!(&sc[51..55], &[0xC7, 0x44, 0x24, 0x20]);
+        // RDI arg6 (flags) belongs in the sixth-argument slot.
+        assert_eq!(&sc[51..55], &[0xC7, 0x44, 0x24, 0x28]);
         assert_eq!(read_u32_le(&sc, 55), Some(3));
 
         // call stub: E8 at 59, rel32 at 60; target = 59+5+rel must be 69
         assert_eq!(sc[59], 0xE8);
         let rel = read_u32_le(&sc, 60).unwrap() as i32;
         assert_eq!(64 + rel, BOOTSTRAP_SIZE_X64 as i32);
+    }
+
+    #[test]
+    fn exe_bootstrap_preserves_existing_stack_layout() {
+        let dll = fake_dll(1000);
+        let opts = ShellcodeOptions {
+            flags: 3,
+            ..ShellcodeOptions::default()
+        };
+        let sc = convert_pe_to_shellcode(&dll, &opts).unwrap();
+
+        // The EXE stub's current ABI is intentionally unchanged.
+        assert_eq!(&sc[39..44], &[0x48, 0x89, 0x4C, 0x24, 0x28]);
+        assert_eq!(&sc[51..55], &[0xC7, 0x44, 0x24, 0x20]);
+        assert_eq!(read_u32_le(&sc, 55), Some(3));
     }
 
     #[test]
